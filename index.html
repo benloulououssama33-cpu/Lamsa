@@ -3604,7 +3604,7 @@ body.is-admin .admin-bar { display: flex; }
         window.addEventListener('scroll',()=>{ if(!ticking){ requestAnimationFrame(()=>{ D.header.classList.toggle('scrolled', window.scrollY>10); ticking=false; }); ticking=true; } },{passive:true});
 
         /*  ADMIN MODE: المدير فقط يرى المخزون  */
-        const ADMIN_PASS = 'Lamsa@2026#Dz';
+        /* كلمة السر لم تعد في الكود: يتم فحصها في Google Apps Script (Script Properties → ADMIN_PASS) */
 
         let adminOn = false;
         function applyAdmin(){ document.body.classList.toggle('is-admin', adminOn); }
@@ -3630,15 +3630,32 @@ body.is-admin .admin-bar { display: flex; }
 
         const adminLoginBtn = document.getElementById('adminLoginBtn');
         const adminPassInp = document.getElementById('adminPass');
-        function submitAdminLogin(){
-            if(adminPassInp.value === ADMIN_PASS){
-                adminOn = true;
-                try{ localStorage.setItem('lamsa_admin','1'); }catch(e){}
-                applyAdmin(); closeAdminLogin();
-                toast('success','تم تفعيل وضع المدير');
-                try{ history.replaceState(null,'',location.pathname); }catch(e){}
-            } else {
-                toast('error','كلمة السر غير صحيحة');
+        async function submitAdminLogin(){
+            const pass = adminPassInp.value;
+            if(!pass || (adminLoginBtn && adminLoginBtn.disabled)) return;
+            if(adminLoginBtn) adminLoginBtn.disabled = true;
+            try{
+                // text/plain لتفادي preflight في Apps Script
+                const res = await fetch(APPS_SCRIPT_URL, {
+                    method:'POST',
+                    headers:{ 'Content-Type':'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ action:'adminLogin', password: pass })
+                });
+                const data = await res.json();
+                if(data && data.success){
+                    adminOn = true;
+                    try{ localStorage.setItem('lamsa_admin','1'); }catch(e){}
+                    applyAdmin(); closeAdminLogin();
+                    toast('success','تم تفعيل وضع المدير');
+                    try{ history.replaceState(null,'',location.pathname); }catch(e){}
+                } else {
+                    toast('error', (data && data.message) || 'كلمة السر غير صحيحة');
+                }
+            }catch(err){
+                toast('error','تعذر الاتصال بالخادم، حاولي مرة أخرى');
+            }finally{
+                adminPassInp.value = '';
+                if(adminLoginBtn) adminLoginBtn.disabled = false;
             }
         }
         if(adminLoginBtn) adminLoginBtn.addEventListener('click',submitAdminLogin);
