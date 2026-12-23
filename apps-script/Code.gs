@@ -1,107 +1,139 @@
 /**
- * LAMSA - Google Apps Script (Orders API)
+ * LAMSA - Google Apps Script (Orders + Admin API)
  *
- * الإعداد المطلوب (مرة واحدة):
- *   Project Settings → Script Properties → Add:
- *     ADMIN_PASS = كلمة سر المدير (تختارها أنت، ولا تكتبها في أي ملف)
+ * الإعداد (مرة واحدة):
+ *   1) Project Settings → Script Properties → ADMIN_PASS = كلمة سر المدير (لا تكتبها في أي ملف)
+ *   2) شغّل الدالة authorize() مرة من المحرر ووافق على الصلاحيات (الشيت + Drive لرفع الصور)
+ *   3) Deploy → Manage deployments → ✏️ → Version: New version → Deploy
  *
- * بعد لصق الكود: Deploy → Manage deployments → Edit (✏️) → Version: New version → Deploy
+ * الأوراق (Sheets) المستعملة:
+ *   Retail / Wholesale : الطلبات   (تُنشأ أعمدة Items و StockApplied تلقائياً)
+ *   Stock              : Code | Stock
+ *   Products           : Code | Name | Price | Wholesale | OldPrice | Category | Badge | Image | Applied | Active
  */
 
 const SPREADSHEET_ID = '1xJa1fWn_yLN4TIEOsWuSVrDJqokzRZYCkx9RKqrTQ4w';
 const SHEET_RETAIL = 'Retail';
 const SHEET_WHOLESALE = 'Wholesale';
-const SHEET_STOCK = 'Stock';          // ورقة المخزون: العمود A = كود المنتج (D-01)، العمود B = الكمية
+const SHEET_STOCK = 'Stock';
+const SHEET_PRODUCTS = 'Products';
 const TIMEZONE = 'Africa/Algiers';
-const HEADERS = ['Order ID','Date','Customer Name','Phone','Wilaya','Commune','Address','Products','Quantity','Total Price','Status','Notes'];
+
+const HEADERS = ['Order ID','Date','Customer Name','Phone','Wilaya','Commune','Address','Products','Quantity','Total Price','Status','Notes','Items','StockApplied'];
+const COL = { ID:1, DATE:2, NAME:3, PHONE:4, WILAYA:5, COMMUNE:6, ADDRESS:7, PRODUCTS:8, QTY:9, TOTAL:10, STATUS:11, NOTES:12, ITEMS:13, APPLIED:14 };
+const PRODUCT_HEADERS = ['Code','Name','Price','Wholesale','OldPrice','Category','Badge','Image','Applied','Active'];
+const STOCK_HEADERS = ['Code','Stock'];
+
+const STATUSES = ['New','Confirmed','Shipped','Delivered','Returned','Cancelled'];
+const STOCK_STATUSES = ['Confirmed','Shipped','Delivered'];   // الحالات التي يُخصم فيها المخزون
 
 const MAX_ITEMS = 100;
 const MAX_QTY = 1000;
 const MAX_TEXT = 500;
-const LOGIN_MAX_FAILS = 5;             // عدد المحاولات الخاطئة المسموحة
-const LOGIN_BLOCK_SECONDS = 900;       // مدة الحظر بعد تجاوزها (15 دقيقة)
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const LOGIN_MAX_FAILS = 5;
+const LOGIN_BLOCK_SECONDS = 900;
+const TOKEN_DAYS = 30;                 // مدة الجلسة على الهاتف
+const MAX_TOKENS = 10;                 // أقصى عدد أجهزة/جلسات نشطة
+
+/* ═════════════ نقاط الدخول ═════════════ */
+
+function doGet(e) {
+  const action = e && e.parameter && e.parameter.action;
+  if (action === 'stock') return getStock();
+  if (action === 'products') return publicProducts();
+  return json({ success:true, message:'LAMSA order API is running' });
+}
 
 function doPost(e) {
   try {
     const data = JSON.parse(e.postData.contents);
 
-    // تسجيل دخول المدير (الكلمة تُفحص هنا فقط)
-    if (data.action === 'adminLogin') {
-      return adminLogin(data.password);
-    }
+    if (data.action === 'adminLogin') return adminLogin(data.password);
+    if (data.action) return adminApi(data);
 
-    const orderType = String(data.orderType || '').trim().toLowerCase();
-    if (orderType !== 'retail' && orderType !== 'wholesale') {
-      return json({ success:false, message:'نوع الطلب غير صحيح' });
-    }
-
-    const name = clean(data.customerName || data.name);
-    const phone = clean(data.phone);
-    const wilaya = clean(data.wilaya);
-    const commune = clean(data.commune);
-    if (!name || !phone || !wilaya || !commune) {
-      return json({ success:false, message:'بيانات الزبون ناقصة' });
-    }
-    if (!/^[0-9+\s]{8,16}$/.test(phone)) {
-      return json({ success:false, message:'رقم الهاتف غير صحيح' });
-    }
-
-    const items = Array.isArray(data.items) ? data.items : (Array.isArray(data.products) ? data.products : []);
-    if (!items.length || items.length > MAX_ITEMS) {
-      return json({ success:false, message:'السلة فارغة أو غير صالحة' });
-    }
-    for (const i of items) {
-      const q = Number(i.qty) || 1;
-      if (q < 1 || q > MAX_QTY) return json({ success:false, message:'كمية غير صالحة' });
-    }
-
-    const productsText = items.map(i => clean(i.name || 'Item') + ' x' + (Number(i.qty) || 1)).join(', ');
-    const totalQty = items.reduce((s, i) => s + (Number(i.qty) || 1), 0);
-    const total = Number(data.totalPrice || data.total) || 0;
-    const address = [data.district, data.address].filter(Boolean).map(clean).join(' - ');
-
-    const sheet = getSheet(orderType === 'retail' ? SHEET_RETAIL : SHEET_WHOLESALE);
-    ensureHeaders(sheet);
-    const orderId = generateOrderId(orderType === 'retail' ? 'RET' : 'WHS');
-
-    sheet.appendRow([
-      orderId,
-      Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss'),
-      protect(name), phone, protect(wilaya), protect(commune),
-      protect(address), protect(productsText), totalQty, total, 'New', protect(clean(data.notes))
-    ]);
-
-    return json({ success:true, orderId:orderId, orderNumber:orderId, message:'Order saved' });
+    return createOrder(data);
   } catch (err) {
     return json({ success:false, message:'Server error: ' + err.message });
   }
 }
 
-function doGet(e) {
-  const action = e && e.parameter && e.parameter.action;
-  if (action === 'stock') return getStock();
-  return json({ success:true, message:'LAMSA order API is running' });
+/* ═════════════ إنشاء طلب (من المتجر) ═════════════ */
+
+function createOrder(data) {
+  const orderType = String(data.orderType || '').trim().toLowerCase();
+  if (orderType !== 'retail' && orderType !== 'wholesale') {
+    return json({ success:false, message:'نوع الطلب غير صحيح' });
+  }
+
+  const name = clean(data.customerName || data.name);
+  const phone = clean(data.phone);
+  const wilaya = clean(data.wilaya);
+  const commune = clean(data.commune);
+  if (!name || !phone || !wilaya || !commune) {
+    return json({ success:false, message:'بيانات الزبون ناقصة' });
+  }
+  if (!/^[0-9+\s]{8,16}$/.test(phone)) {
+    return json({ success:false, message:'رقم الهاتف غير صحيح' });
+  }
+
+  const rawItems = Array.isArray(data.items) ? data.items : (Array.isArray(data.products) ? data.products : []);
+  if (!rawItems.length || rawItems.length > MAX_ITEMS) {
+    return json({ success:false, message:'السلة فارغة أو غير صالحة' });
+  }
+  const items = [];
+  for (const i of rawItems) {
+    const q = Number(i.qty) || 1;
+    if (q < 1 || q > MAX_QTY) return json({ success:false, message:'كمية غير صالحة' });
+    items.push({ code: clean(i.code).slice(0, 30), name: clean(i.name || 'Item').slice(0, 120), qty: q, price: Number(i.price) || 0 });
+  }
+
+  const productsText = items.map(i => i.name + ' x' + i.qty).join(', ');
+  const totalQty = items.reduce((s, i) => s + i.qty, 0);
+  const total = Number(data.totalPrice || data.total) || 0;
+  const address = [data.district, data.address].filter(Boolean).map(clean).join(' - ');
+
+  const sheet = getSheet(orderType === 'retail' ? SHEET_RETAIL : SHEET_WHOLESALE);
+  ensureHeaders(sheet);
+  const orderId = generateOrderId(orderType === 'retail' ? 'RET' : 'WHS');
+
+  sheet.appendRow([
+    orderId,
+    Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss'),
+    protect(name), phone, protect(wilaya), protect(commune),
+    protect(address), protect(productsText), totalQty, total, 'New', protect(clean(data.notes)),
+    JSON.stringify(items), ''
+  ]);
+  // الهاتف كنص حتى لا يضيع الصفر في البداية
+  sheet.getRange(sheet.getLastRow(), COL.PHONE).setNumberFormat('@').setValue(phone);
+
+  return json({ success:true, orderId:orderId, orderNumber:orderId, message:'Order saved' });
 }
 
-/* ───────── المخزون ───────── */
+/* ═════════════ نقاط عامة (بدون دخول) ═════════════ */
+
 function getStock() {
   try {
     const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_STOCK);
     if (!sheet) return json({ success:false, message:'Stock sheet not found' });
-    const rows = sheet.getDataRange().getValues();
-    const stock = {};
-    for (let r = 1; r < rows.length; r++) {
-      const code = String(rows[r][0] || '').trim();
-      const qty = Number(rows[r][1]);
-      if (code && !isNaN(qty)) stock[code] = qty;
-    }
-    return json({ success:true, stock:stock });
+    return json({ success:true, stock: stockMap(sheet) });
   } catch (err) {
     return json({ success:false, message:'Server error: ' + err.message });
   }
 }
 
-/* ───────── دخول المدير ───────── */
+function publicProducts() {
+  try {
+    const list = loadProducts(false);
+    if (list === null) return json({ success:false, message:'Products sheet not found' });
+    return json({ success:true, products: list });
+  } catch (err) {
+    return json({ success:false, message:'Server error: ' + err.message });
+  }
+}
+
+/* ═════════════ دخول المدير ═════════════ */
+
 function adminLogin(password) {
   const expected = PropertiesService.getScriptProperties().getProperty('ADMIN_PASS');
   if (!expected) {
@@ -117,24 +149,375 @@ function adminLogin(password) {
 
   if (String(password || '') === expected) {
     cache.remove(failKey);
-    return json({ success:true });
+    return json({ success:true, token:issueToken() });
   }
 
   cache.put(failKey, String(fails + 1), LOGIN_BLOCK_SECONDS);
   return json({ success:false, message:'كلمة السر غير صحيحة' });
 }
 
-/* ───────── أدوات مساعدة ───────── */
+/* الجلسات تُحفظ في Script Properties (تبقى 30 يوماً) وتبطل إذا تغيّرت كلمة السر */
+function passTag() {
+  const p = PropertiesService.getScriptProperties().getProperty('ADMIN_PASS') || '';
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, p)
+    .map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('').slice(0, 12);
+}
+
+function loadTokens() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('ADMIN_TOKENS') || '{}'); }
+  catch (e) { return {}; }
+}
+
+function issueToken() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const now = Date.now();
+    const map = loadTokens();
+    Object.keys(map).forEach(function (k) { if (!map[k] || map[k].exp < now) delete map[k]; });
+    Object.keys(map).sort(function (a, b) { return map[b].exp - map[a].exp; })
+      .slice(MAX_TOKENS - 1).forEach(function (k) { delete map[k]; });
+    const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+    map[token] = { exp: now + TOKEN_DAYS * 86400000, tag: passTag() };
+    PropertiesService.getScriptProperties().setProperty('ADMIN_TOKENS', JSON.stringify(map));
+    return token;
+  } finally { lock.releaseLock(); }
+}
+
+function validToken(token) {
+  if (!token) return false;
+  const e = loadTokens()[String(token)];
+  return !!e && e.exp > Date.now() && e.tag === passTag();
+}
+
+function revokeToken(token) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const map = loadTokens();
+    delete map[String(token)];
+    PropertiesService.getScriptProperties().setProperty('ADMIN_TOKENS', JSON.stringify(map));
+  } finally { lock.releaseLock(); }
+}
+
+/* ═════════════ واجهة المدير (تحتاج token) ═════════════ */
+
+function adminApi(d) {
+  if (!validToken(d.token)) {
+    return json({ success:false, auth:false, message:'انتهت الجلسة، سجّلي الدخول من جديد' });
+  }
+  try {
+    switch (d.action) {
+      case 'listOrders':    return json({ success:true, orders: listOrders() });
+      case 'updateStatus':  return updateStatus(d);
+      case 'listProducts':  return json({ success:true, products: loadProducts(true) || [] });
+      case 'saveProduct':   return saveProduct(d.product || {});
+      case 'setStock':      return setStock(d);
+      case 'uploadImage':   return uploadImage(d);
+      case 'logout':
+        revokeToken(d.token);
+        return json({ success:true });
+      default:
+        return json({ success:false, message:'إجراء غير معروف' });
+    }
+  } catch (err) {
+    return json({ success:false, message:'Server error: ' + err.message });
+  }
+}
+
+/* ───── الطلبات ───── */
+
+function listOrders() {
+  const out = [];
+  [[SHEET_RETAIL, 'retail'], [SHEET_WHOLESALE, 'wholesale']].forEach(function (p) {
+    const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(p[0]);
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, HEADERS.length).getValues();
+    rows.forEach(function (r) {
+      if (!r[COL.ID - 1]) return;
+      out.push({
+        type: p[1],
+        id: String(r[COL.ID - 1]),
+        date: fmtDate(r[COL.DATE - 1]),
+        name: String(r[COL.NAME - 1]),
+        phone: fixPhone(r[COL.PHONE - 1]),
+        wilaya: String(r[COL.WILAYA - 1]),
+        commune: String(r[COL.COMMUNE - 1]),
+        address: String(r[COL.ADDRESS - 1]),
+        productsText: String(r[COL.PRODUCTS - 1]),
+        qty: Number(r[COL.QTY - 1]) || 0,
+        total: Number(r[COL.TOTAL - 1]) || 0,
+        status: String(r[COL.STATUS - 1] || 'New'),
+        notes: String(r[COL.NOTES - 1] || ''),
+        items: parseItems(r[COL.ITEMS - 1]),
+        stockApplied: r[COL.APPLIED - 1] === 'Y'
+      });
+    });
+  });
+  out.sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+  return out.slice(0, 3000);
+}
+
+function updateStatus(d) {
+  const status = String(d.status || '');
+  if (STATUSES.indexOf(status) < 0) return json({ success:false, message:'حالة غير صالحة' });
+  const type = d.type === 'wholesale' ? 'wholesale' : 'retail';
+  const sheet = getSheet(type === 'retail' ? SHEET_RETAIL : SHEET_WHOLESALE);
+  ensureHeaders(sheet);
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const last = sheet.getLastRow();
+    if (last < 2) return json({ success:false, message:'الطلب غير موجود' });
+    const ids = sheet.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
+    const idx = ids.indexOf(String(d.id));
+    if (idx < 0) return json({ success:false, message:'الطلب غير موجود' });
+    const row = idx + 2;
+
+    const items = parseItems(sheet.getRange(row, COL.ITEMS).getValue());
+    let applied = sheet.getRange(row, COL.APPLIED).getValue() === 'Y';
+    const wants = STOCK_STATUSES.indexOf(status) >= 0;
+    let shortages = [];
+    let stockSkipped = false;
+
+    if (wants && !applied) {
+      if (items.length) { shortages = adjustStock(items, -1); applied = true; }
+      else { stockSkipped = true; }       // طلب قديم بدون أكواد منتجات
+    } else if (!wants && applied) {
+      adjustStock(items, +1);
+      applied = false;
+    }
+
+    sheet.getRange(row, COL.STATUS).setValue(status);
+    sheet.getRange(row, COL.APPLIED).setValue(applied ? 'Y' : '');
+    return json({ success:true, status:status, stockApplied:applied, stockSkipped:stockSkipped, shortages:shortages });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ───── المخزون ───── */
+
+function stockSheet() {
+  return getOrCreateSheet(SHEET_STOCK, STOCK_HEADERS);
+}
+
+function stockMap(sheet) {
+  const map = {};
+  const last = sheet.getLastRow();
+  if (last < 2) return map;
+  sheet.getRange(2, 1, last - 1, 2).getValues().forEach(function (r) {
+    const code = String(r[0] || '').trim();
+    const qty = Number(r[1]);
+    if (code && !isNaN(qty)) map[code] = qty;
+  });
+  return map;
+}
+
+// sign = -1 للخصم، +1 للإرجاع. تُرجع قائمة الأكواد التي أصبح مخزونها سالباً.
+function adjustStock(items, sign) {
+  const sheet = stockSheet();
+  const last = sheet.getLastRow();
+  const rows = last < 2 ? [] : sheet.getRange(2, 1, last - 1, 2).getValues();
+  const pos = {};
+  rows.forEach(function (r, i) { pos[String(r[0]).trim()] = i; });
+  const shortages = [];
+
+  items.forEach(function (it) {
+    if (!it.code) return;
+    const qty = Number(it.qty) || 0;
+    if (pos[it.code] === undefined) return;          // كود غير موجود في ورقة المخزون
+    const r = rows[pos[it.code]];
+    r[1] = (Number(r[1]) || 0) + sign * qty;
+    if (r[1] < 0 && sign < 0) shortages.push(it.code);
+  });
+
+  if (rows.length) sheet.getRange(2, 1, rows.length, 2).setValues(rows);
+  return shortages;
+}
+
+function setStock(d) {
+  const code = clean(d.code);
+  const qty = Number(d.stock);
+  if (!code || isNaN(qty)) return json({ success:false, message:'بيانات غير صالحة' });
+  writeStock(code, Math.round(qty));
+  return json({ success:true, code:code, stock:Math.round(qty) });
+}
+
+function writeStock(code, qty) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = stockSheet();
+    const last = sheet.getLastRow();
+    const codes = last < 2 ? [] : sheet.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]).trim(); });
+    const i = codes.indexOf(code);
+    if (i >= 0) sheet.getRange(i + 2, 2).setValue(qty);
+    else sheet.appendRow([code, qty]);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ───── المنتجات ───── */
+
+function productsSheet(create) {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sh = ss.getSheetByName(SHEET_PRODUCTS);
+  if (!sh && create) sh = getOrCreateSheet(SHEET_PRODUCTS, PRODUCT_HEADERS);
+  return sh;
+}
+
+// onlyActive=false → كل المنتجات (للمدير). تُرجع null إذا لم توجد الورقة.
+function loadProducts(includeInactive) {
+  const sh = productsSheet(includeInactive);
+  if (!sh) return null;
+  const last = sh.getLastRow();
+  const stock = stockMap(stockSheet());
+  const out = [];
+  if (last < 2) return out;
+  sh.getRange(2, 1, last - 1, PRODUCT_HEADERS.length).getValues().forEach(function (r) {
+    const code = String(r[0] || '').trim();
+    if (!code) return;
+    const active = String(r[9]).toUpperCase() !== 'FALSE';
+    if (!includeInactive && !active) return;
+    out.push({
+      code: code,
+      name: String(r[1] || ''),
+      price: Number(r[2]) || 0,
+      ws: Number(r[3]) || 0,
+      old: r[4] === '' || r[4] === null ? null : (Number(r[4]) || null),
+      cat: String(r[5] || 'vinyl'),
+      badge: r[6] ? String(r[6]) : null,
+      image: String(r[7] || ''),
+      applied: String(r[8] || ''),
+      active: active,
+      stock: stock[code] === undefined ? 0 : stock[code]
+    });
+  });
+  return out;
+}
+
+function saveProduct(p) {
+  const name = clean(p.name);
+  const price = Number(p.price);
+  const ws = Number(p.ws);
+  if (!name) return json({ success:false, message:'اسم المنتج مطلوب' });
+  if (isNaN(price) || price < 0) return json({ success:false, message:'السعر غير صالح' });
+  if (isNaN(ws) || ws < 0) return json({ success:false, message:'سعر الجملة غير صالح' });
+
+  const old = p.old === '' || p.old === null || p.old === undefined ? '' : Number(p.old);
+  if (old !== '' && (isNaN(old) || old < 0)) return json({ success:false, message:'السعر القديم غير صالح' });
+
+  const image = cleanUrl(p.image);
+  const applied = cleanUrl(p.applied);
+  if (image === null || applied === null) return json({ success:false, message:'رابط الصورة غير صالح' });
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  let code;
+  try {
+    const sh = productsSheet(true);
+    const last = sh.getLastRow();
+    const codes = last < 2 ? [] : sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]).trim(); });
+
+    code = clean(p.code);
+    if (code && !/^[A-Za-z0-9_-]{1,20}$/.test(code)) return json({ success:false, message:'كود المنتج غير صالح' });
+    if (!code) code = nextCode(codes);
+
+    const row = [
+      code, protect(name), price, ws, old, 'vinyl',
+      protect(clean(p.badge)), image, applied, p.active === false ? 'FALSE' : 'TRUE'
+    ];
+    const i = codes.indexOf(code);
+    if (i >= 0) sh.getRange(i + 2, 1, 1, PRODUCT_HEADERS.length).setValues([row]);
+    else sh.appendRow(row);
+  } finally {
+    lock.releaseLock();
+  }
+
+  if (p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock))) {
+    writeStock(code, Math.round(Number(p.stock)));
+  } else {
+    // منتج جديد بدون كمية: نضمن وجود صف له في ورقة المخزون
+    const sheet = stockSheet();
+    if (stockMap(sheet)[code] === undefined) writeStock(code, 0);
+  }
+  const saved = (loadProducts(true) || []).filter(function (x) { return x.code === code; })[0];
+  return json({ success:true, product:saved });
+}
+
+function nextCode(existing) {
+  let max = 0;
+  const all = existing.concat(Object.keys(stockMap(stockSheet())));
+  all.forEach(function (c) {
+    const m = /^D-(\d+)$/.exec(c);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  });
+  const n = max + 1;
+  return 'D-' + (n < 10 ? '0' + n : String(n));
+}
+
+/* ───── رفع الصور إلى Drive ───── */
+
+function uploadImage(d) {
+  const mime = String(d.mime || '');
+  const ext = { 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp' }[mime];
+  if (!ext) return json({ success:false, message:'نوع الصورة غير مدعوم' });
+  const bytes = Utilities.base64Decode(String(d.data || ''));
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) {
+    return json({ success:false, message:'حجم الصورة غير مقبول (الحد 4MB)' });
+  }
+  const blob = Utilities.newBlob(bytes, mime, 'lamsa-' + Date.now() + '.' + ext);
+  const file = imagesFolder().createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return json({ success:true, url:'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w1200' });
+}
+
+function imagesFolder() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('IMAGES_FOLDER_ID');
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* أُنشئ مجلداً جديداً */ }
+  }
+  const folder = DriveApp.createFolder('LAMSA Images');
+  props.setProperty('IMAGES_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+// شغّلها مرة واحدة من المحرر لمنح الصلاحيات (Sheets + Drive)
+function authorize() {
+  SpreadsheetApp.openById(SPREADSHEET_ID).getName();
+  DriveApp.getRootFolder().getName();
+  return 'ok';
+}
+
+/* ═════════════ أدوات مساعدة ═════════════ */
+
 function getSheet(name) {
   const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(name);
   if (!sheet) throw new Error('Sheet "' + name + '" not found');
   return sheet;
 }
 
+function getOrCreateSheet(name, headers) {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
 function ensureHeaders(sheet) {
-  if (sheet.getRange(1,1).getValue() !== HEADERS[0]) {
-    sheet.getRange(1,1,1,HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
+  if (sheet.getRange(1, 1).getValue() !== HEADERS[0]) {
+    sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
     sheet.setFrozenRows(1);
+  } else if (sheet.getRange(1, COL.ITEMS).getValue() !== HEADERS[COL.ITEMS - 1]) {
+    sheet.getRange(1, COL.ITEMS, 1, 2).setValues([[HEADERS[COL.ITEMS - 1], HEADERS[COL.APPLIED - 1]]]).setFontWeight('bold');
   }
 }
 
@@ -151,12 +534,37 @@ function generateOrderId(prefix) {
   } finally { lock.releaseLock(); }
 }
 
-// تنظيف النص وتحديد طوله
-function clean(v) {
-  return String(v == null ? '' : v).trim().slice(0, MAX_TEXT);
+function parseItems(v) {
+  try {
+    const a = JSON.parse(String(v || '[]'));
+    return Array.isArray(a) ? a : [];
+  } catch (e) { return []; }
 }
 
-// منع حقن الصيغ في الشيت (نص يبدأ بـ = + - @ يُعامل كصيغة)
+function fmtDate(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  return String(v || '');
+}
+
+// الشيت قد يحوّل الهاتف لرقم فيضيع الصفر
+function fixPhone(v) {
+  let s = String(v === null || v === undefined ? '' : v).trim();
+  if (/^[0-9]{9}$/.test(s)) s = '0' + s;
+  return s;
+}
+
+function clean(v) {
+  return String(v === null || v === undefined ? '' : v).trim().slice(0, MAX_TEXT);
+}
+
+// يُرجع '' أو رابط http(s) صالح، و null إذا كان غير صالح
+function cleanUrl(v) {
+  const s = clean(v);
+  if (!s) return '';
+  return /^https:\/\/[^\s"'<>]+$/.test(s) ? s : null;
+}
+
+// منع حقن الصيغ في الشيت
 function protect(v) {
   return /^[=+\-@]/.test(v) ? "'" + v : v;
 }
