@@ -3690,12 +3690,38 @@ body.is-admin .admin-bar { display: flex; }
             }catch(e){ /* إذا فشل الجلب نبقى على الأرقام الافتراضية */ }
         }
 
+        /*  CATALOG: المنتجات من ورقة Products (تُدار من تطبيق المدير). القائمة المدمجة أعلاه احتياطية.  */
+        async function loadCatalog(){
+            try{
+                const res = await fetch(APPS_SCRIPT_URL + '?action=products&t=' + Date.now());
+                const data = await res.json();
+                if(!data || !data.success || !Array.isArray(data.products) || !data.products.length) return false;
+                const next = data.products.map((p,i)=>({
+                    id:i+1, code:p.code, name:p.name, price:p.price, ws:p.ws, old:p.old, cat:'vinyl',
+                    badge:p.badge||null, stock:p.stock, image:p.image||'', applied:p.applied||''
+                }));
+                products.length = 0;
+                next.forEach(p=>products.push(p));
+                // أزل من السلة ما لم يعد موجوداً، وحدّث الأسعار والمخزون
+                cart = cart.filter(it=>products.some(p=>p.code===it.code));
+                cart.forEach(it=>{
+                    const p = products.find(x=>x.code===it.code);
+                    it.id = p.id; it.stock = p.stock; it.image = p.image;
+                    it.price = it.wing==='wholesale' ? p.ws : p.price;
+                    if(it.qty > p.stock) it.qty = Math.max(0, p.stock);
+                });
+                cart = cart.filter(it=>it.qty>0);
+                renderProducts(); updateCart();
+                return true;
+            }catch(e){ return false; }
+        }
+
         /*  INIT  */
         function init(){
             checkAdmin();
             renderProducts(); updateCart(); renderTestimonials(); renderFaq();
             requestAnimationFrame(initReveal);
-            loadStock();
+            loadCatalog().then(ok=>{ if(!ok) loadStock(); });
         }
         if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
 
