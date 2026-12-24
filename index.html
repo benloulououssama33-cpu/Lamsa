@@ -789,6 +789,13 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
     font-family: var(--font-body);
     cursor: pointer;
 }
+.cat-pill__n { font-size: .72em; opacity: .6; margin-inline-start: 2px; }
+@media (max-width: 640px) {
+    .cats { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; -webkit-overflow-scrolling: touch;
+            scrollbar-width: none; margin-inline: calc(var(--space-4) * -1); padding: 2px var(--space-4) var(--space-2); scroll-snap-type: x proximity; }
+    .cats::-webkit-scrollbar { display: none; }
+    .cat-pill { flex: 0 0 auto; padding: var(--space-3) var(--space-5); min-height: 44px; scroll-snap-align: start; }
+}
 .cat-pill svg { width: 18px; height: 18px; stroke-width: 1.6; transition: transform var(--duration-base) var(--ease-spring); }
 .cat-pill:hover {
     border-color: var(--gold);
@@ -2750,6 +2757,8 @@ body.is-admin .admin-bar { display: flex; }
                     <div class="sec-head__rule"></div>
                 </div>
 
+                <div class="cats" id="cats" role="tablist" aria-label="فئات المنتجات" hidden></div>
+
                 <div class="pgrid-scroll">
                     <div class="pgrid" id="pgrid"></div>
                 </div>
@@ -3129,12 +3138,25 @@ body.is-admin .admin-bar { display: flex; }
             {q:'هل هناك شيء مميز لأصحاب الطلب الكبير؟', a:'نعم، يوجد الاختيار بين تخفيض السعر أو إعطاء رشمات مجانية من اختيارنا.'}
         ];
 
-        const catNames = {vinyl:'ستكرات عادية'};
+        const DEFAULT_CATS = [
+            {id:'A',name:'كامل'},{id:'B',name:'اليد'},{id:'C',name:'أطفال'},{id:'D',name:'أصابع'},
+            {id:'F',name:'الأرجل'},{id:'H',name:'تاتو'},{id:'J',name:'خلخال'},{id:'M',name:'تاتو وخلخال'},{id:'N',name:'اليد'}
+        ];
+        let categories = DEFAULT_CATS.slice();
+        const catName = id => (categories.find(c=>c.id===id)||{}).name || '';
+        // الفئة حرف من بادئة الكود؛ القيم القديمة (vinyl/فارغ) تُشتق من الكود
+        const normCat = (v, code) => {
+            const x = String(v||'').trim().toUpperCase();
+            if(categories.some(c=>c.id===x)) return x;
+            const m = /^([A-Za-z])-/.exec(String(code||''));
+            return m && categories.some(c=>c.id===m[1].toUpperCase()) ? m[1].toUpperCase() : 'D';
+        };
+        products.forEach(p=>{ p.cat = normCat(p.cat, p.code); });
 
         /*  STATE  */
         let cart = [];
         let wing = 'retail';
-        let cat = 'vinyl';
+        let cat = 'all';
         let submitting = false;
 
         /*  DOM  */
@@ -3187,9 +3209,21 @@ body.is-admin .admin-bar { display: flex; }
         const cartCount = () => cart.reduce((s,i)=>s+i.qty,0);
         const isOut = p => !p.stock || p.stock<=0;
 
+        /*  CATEGORY BAR: تظهر فقط الفئات التي فيها منتجات، وتُخفى إن كانت فئة واحدة  */
+        function renderCats(){
+            const box = $('#cats'); if(!box) return;
+            const present = categories.filter(c=>products.some(p=>p.cat===c.id));
+            if(cat!=='all' && !present.some(c=>c.id===cat)) cat='all';
+            if(present.length<2){ box.hidden = true; box.innerHTML=''; return; }
+            box.hidden = false;
+            const pill = (id,label,n)=>`<button type="button" class="cat-pill ${cat===id?'on':''}" role="tab" aria-selected="${cat===id}" data-cat="${id}">${label}<span class="cat-pill__n">${n}</span></button>`;
+            box.innerHTML = pill('all','الكل',products.length) + present.map(c=>pill(c.id,c.name,products.filter(p=>p.cat===c.id).length)).join('');
+        }
+
         /*  RENDER PRODUCTS + GALLERY  */
         function renderProducts(){
-            const list = products.filter(p=>p.cat===cat);
+            renderCats();
+            const list = products.filter(p=>cat==='all' || p.cat===cat);
             D.pgrid.innerHTML = list.map(p=>{
                 const pr = price(p);
                 const old = wing==='wholesale' ? p.price : p.old;
@@ -3211,7 +3245,7 @@ body.is-admin .admin-bar { display: flex; }
                         </div>
                     </div>
                     <div class="pcard__body">
-                        <span class="pcard__cat">${catNames[p.cat]}</span>
+                        <span class="pcard__cat">${catName(p.cat)}</span>
                         <h3 class="pcard__name">${p.name}</h3>
                         <span class="pcard__admin-stock ${p.stock<=5?'pcard__admin-stock--low':''}">المخزون: ${p.stock||0} قطعة</span>
                         <div class="pcard__price">${old?`<del>${old} دج</del>`:''}<b>${pr} دج</b></div>
@@ -3502,7 +3536,6 @@ body.is-admin .admin-bar { display: flex; }
         }
         function setCat(c){
             cat=c.dataset.cat;
-            $$('.cat-pill').forEach(t=>{const on=t===c; t.classList.toggle('on',on); t.setAttribute('aria-selected',on);});
             renderProducts();
         }
 
@@ -3592,7 +3625,7 @@ body.is-admin .admin-bar { display: flex; }
         D.errPop.addEventListener('click',e=>{if(e.target===D.errPop)hideError();});
 
         $$('.wing').forEach(b=>b.addEventListener('click',()=>setWing(b)));
-        $$('.cat-pill').forEach(c=>c.addEventListener('click',()=>setCat(c)));
+        document.addEventListener('click',e=>{ const c=e.target.closest('.cat-pill'); if(c) setCat(c); });
         $$('.typebar button').forEach(b=>b.addEventListener('click',()=>{
             $$('.typebar button').forEach(x=>{const on=x===b; x.classList.toggle('on',on); x.setAttribute('aria-checked',on);});
             wing=b.dataset.type; coSummary();
@@ -3696,8 +3729,9 @@ body.is-admin .admin-bar { display: flex; }
                 const res = await fetch(APPS_SCRIPT_URL + '?action=products&t=' + Date.now());
                 const data = await res.json();
                 if(!data || !data.success || !Array.isArray(data.products) || !data.products.length) return false;
+                if(Array.isArray(data.categories) && data.categories.length) categories = data.categories;
                 const next = data.products.map((p,i)=>({
-                    id:i+1, code:p.code, name:p.name, price:p.price, ws:p.ws, old:p.old, cat:'vinyl',
+                    id:i+1, code:p.code, name:p.name, price:p.price, ws:p.ws, old:p.old, cat:normCat(p.cat,p.code),
                     badge:p.badge||null, stock:p.stock, image:p.image||'', applied:p.applied||''
                 }));
                 products.length = 0;

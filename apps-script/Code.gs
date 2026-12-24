@@ -21,6 +21,12 @@ const TIMEZONE = 'Africa/Algiers';
 
 const HEADERS = ['Order ID','Date','Customer Name','Phone','Wilaya','Commune','Address','Products','Quantity','Total Price','Status','Notes','Items','StockApplied'];
 const COL = { ID:1, DATE:2, NAME:3, PHONE:4, WILAYA:5, COMMUNE:6, ADDRESS:7, PRODUCTS:8, QTY:9, TOTAL:10, STATUS:11, NOTES:12, ITEMS:13, APPLIED:14 };
+// الفئات (الحرف = بادئة كود المنتج). يمكن إضافة فئة جديدة هنا فقط.
+const CATEGORIES = [
+  { id:'A', name:'كامل' }, { id:'B', name:'اليد' }, { id:'C', name:'أطفال' },
+  { id:'D', name:'أصابع' }, { id:'F', name:'الأرجل' }, { id:'H', name:'تاتو' },
+  { id:'J', name:'خلخال' }, { id:'M', name:'تاتو وخلخال' }, { id:'N', name:'اليد' }
+];
 const PRODUCT_HEADERS = ['Code','Name','Price','Wholesale','OldPrice','Category','Badge','Image','Applied','Active'];
 const STOCK_HEADERS = ['Code','Stock'];
 
@@ -172,7 +178,7 @@ function publicProducts() {
   try {
     const list = loadProducts(false);
     if (list === null) return json({ success:false, message:'Products sheet not found' });
-    return json({ success:true, products: list });
+    return json({ success:true, products: list, categories: CATEGORIES });
   } catch (err) {
     return json({ success:false, message:'Server error: ' + err.message });
   }
@@ -256,7 +262,7 @@ function adminApi(d) {
     switch (d.action) {
       case 'listOrders':    return json({ success:true, orders: listOrders() });
       case 'updateStatus':  return updateStatus(d);
-      case 'listProducts':  return json({ success:true, products: loadProducts(true) || [] });
+      case 'listProducts':  return json({ success:true, products: loadProducts(true) || [], categories: CATEGORIES });
       case 'saveProduct':   return saveProduct(d.product || {});
       case 'setStock':      return setStock(d);
       case 'uploadImage':   return uploadImage(d);
@@ -434,7 +440,7 @@ function loadProducts(includeInactive) {
       price: Number(r[2]) || 0,
       ws: Number(r[3]) || 0,
       old: r[4] === '' || r[4] === null ? null : (Number(r[4]) || null),
-      cat: String(r[5] || 'vinyl'),
+      cat: normCat(r[5], code),
       badge: r[6] ? String(r[6]) : null,
       image: String(r[7] || ''),
       applied: String(r[8] || ''),
@@ -443,6 +449,16 @@ function loadProducts(includeInactive) {
     });
   });
   return out;
+}
+
+// يحوّل قيمة الفئة إلى حرف صالح؛ القيم القديمة (vinyl أو فارغ) تُشتق من بادئة الكود
+function normCat(value, code) {
+  const ids = CATEGORIES.map(function (c) { return c.id; });
+  const v = String(value || '').trim().toUpperCase();
+  if (ids.indexOf(v) >= 0) return v;
+  const m = /^([A-Za-z])-/.exec(String(code || ''));
+  if (m && ids.indexOf(m[1].toUpperCase()) >= 0) return m[1].toUpperCase();
+  return 'D';
 }
 
 function saveProduct(p) {
@@ -470,10 +486,11 @@ function saveProduct(p) {
 
     code = clean(p.code);
     if (code && !/^[A-Za-z0-9_-]{1,20}$/.test(code)) return json({ success:false, message:'كود المنتج غير صالح' });
-    if (!code) code = nextCode(codes);
+    const cat = normCat(p.category || p.cat, code);
+    if (!code) code = nextCode(codes, cat);
 
     const row = [
-      code, protect(name), price, ws, old, 'vinyl',
+      code, protect(name), price, ws, old, cat,
       protect(clean(p.badge)), image, applied, p.active === false ? 'FALSE' : 'TRUE'
     ];
     const i = codes.indexOf(code);
@@ -494,15 +511,17 @@ function saveProduct(p) {
   return json({ success:true, product:saved });
 }
 
-function nextCode(existing) {
+function nextCode(existing, cat) {
+  cat = normCat(cat, '');
   let max = 0;
+  const re = new RegExp('^' + cat + '-(\\d+)$');
   const all = existing.concat(Object.keys(stockMap(stockSheet())));
   all.forEach(function (c) {
-    const m = /^D-(\d+)$/.exec(c);
+    const m = re.exec(c);
     if (m) max = Math.max(max, parseInt(m[1], 10));
   });
   const n = max + 1;
-  return 'D-' + (n < 10 ? '0' + n : String(n));
+  return cat + '-' + (n < 10 ? '0' + n : String(n));
 }
 
 /* ───── رفع الصور إلى Drive ───── */

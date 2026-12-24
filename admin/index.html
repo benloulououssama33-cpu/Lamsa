@@ -265,7 +265,8 @@ const S = {
   orders: [], products: [],
   tab: 'orders',
   of: { status:'all', type:'all', q:'' },
-  pf: { f:'all', q:'' },
+  pf: { f:'all', q:'', c:'all' },
+  cats: [{id:'A',name:'كامل'},{id:'B',name:'اليد'},{id:'C',name:'أطفال'},{id:'D',name:'أصابع'},{id:'F',name:'الأرجل'},{id:'H',name:'تاتو'},{id:'J',name:'خلخال'},{id:'M',name:'تاتو وخلخال'},{id:'N',name:'اليد'}],
   range: '7',
   loaded: { orders:false, products:false },
   knownIds: null,
@@ -557,15 +558,19 @@ function renderStats(){
 async function loadProducts(){
   const data = await api('listProducts');
   S.products = data.products || []; S.loaded.products = true;
+  if(Array.isArray(data.categories) && data.categories.length) S.cats = data.categories;
 }
+const catLabel = id => (S.cats.find(c=>c.id===id)||{}).name || '';
 function renderProductsShell(){
   $('#view').innerHTML = `
     <div class="search"><input id="pq" type="search" placeholder="ابحثي عن منتج بالاسم أو الكود…" value="${esc(S.pf.q)}"></div>
     <div class="chips" id="pchips"></div>
+    <div class="chips" id="cchips"></div>
     <div class="sync" id="psync"></div>
     <div id="plist"></div>`;
   $('#pq').addEventListener('input', debounce(e=>{ S.pf.q = e.target.value.trim().toLowerCase(); renderProductsList(); }, 150));
   $('#pchips').addEventListener('click', e=>{ const b=e.target.closest('.chip'); if(b){ S.pf.f=b.dataset.f; renderProductsList(); } });
+  $('#cchips').addEventListener('click', e=>{ const b=e.target.closest('.chip'); if(b){ S.pf.c=b.dataset.c; renderProductsList(); } });
   if(!S.loaded.products){
     $('#plist').innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
     loadProducts().then(()=>{ if(S.tab==='products') renderProductsList(); }).catch(e=>{
@@ -576,6 +581,7 @@ function renderProductsShell(){
 }
 function pMatch(p){
   if(S.pf.q && !(p.name+' '+p.code).toLowerCase().includes(S.pf.q)) return false;
+  if(S.pf.c!=='all' && p.cat!==S.pf.c) return false;
   if(S.pf.f==='out') return p.stock<=0;
   if(S.pf.f==='low') return p.stock>0 && p.stock<=5;
   if(S.pf.f==='off') return !p.active;
@@ -585,6 +591,9 @@ function renderProductsList(){
   if(S.tab!=='products' || !$('#plist')) return;
   const cnt = f => S.products.filter(p=>f==='out'?p.stock<=0 : f==='low'?(p.stock>0&&p.stock<=5) : f==='off'?!p.active : true).length;
   $('#pchips').innerHTML = [['all','الكل'],['out','نفدت'],['low','منخفضة'],['off','مخفية']].map(([k,l])=>`<button class="chip ${S.pf.f===k?'on':''}" data-f="${k}">${l}<b>${cnt(k)}</b></button>`).join('');
+  const ccount = id => S.products.filter(p=>p.cat===id).length;
+  $('#cchips').innerHTML = [['all','كل الفئات',S.products.length]].concat(S.cats.map(c=>[c.id, c.id+' · '+c.name, ccount(c.id)]))
+    .map(([k,l,n])=>`<button class="chip ${S.pf.c===k?'on':''}" data-c="${k}">${esc(l)}<b>${n}</b></button>`).join('');
   $('#psync').textContent = S.products.length + ' منتج · اضغطي على المنتج للتعديل، واستعملي + / − لتعديل المخزون';
   const list = S.products.filter(pMatch);
   if(!list.length){ $('#plist').innerHTML = `<div class="empty">${S.products.length?'لا توجد منتجات مطابقة':'لا توجد منتجات في ورقة Products بعد.<br>اضغطي «منتج جديد» للإضافة.'}</div>`; return; }
@@ -592,7 +601,7 @@ function renderProductsList(){
     const img = safeUrl(p.image);
     return `<div class="prow ${p.active?'':'off'}" data-code="${esc(p.code)}">
       <div class="thumb">${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : 'بدون صورة'}</div>
-      <div class="pinfo" data-edit="1"><b>${esc(p.name)}</b><small>${esc(p.code)} · ${fmt(p.price)} / جملة ${fmt(p.ws)}${p.active?'':' · مخفي'}</small></div>
+      <div class="pinfo" data-edit="1"><b>${esc(p.name)}</b><small>${esc(p.code)} · ${esc(catLabel(p.cat))} · ${fmt(p.price)} / جملة ${fmt(p.ws)}${p.active?'':' · مخفي'}</small></div>
       <div class="stepper"><button data-act="inc" aria-label="زيادة">+</button><input type="number" inputmode="numeric" value="${p.stock}" class="${p.stock<=0?'out':p.stock<=5?'low':''}" aria-label="المخزون"><button data-act="dec" aria-label="نقصان">−</button></div>
     </div>`;
   }).join('');
@@ -630,11 +639,12 @@ $('#fab').addEventListener('click', ()=>openProductForm(null));
 /* ───── نموذج المنتج ───── */
 function openProductForm(p){
   const isNew = !p;
-  const d = p || { code:'', name:'', price:450, ws:320, old:'', badge:'', image:'', applied:'', active:true, stock:20 };
+  const d = p || { code:'', cat:(S.pf.c!=='all'?S.pf.c:'D'), name:'', price:450, ws:320, old:'', badge:'', image:'', applied:'', active:true, stock:20 };
   openSheet(`
     <h2>${isNew ? 'إضافة منتج جديد' : 'تعديل المنتج'}</h2>
     <p class="meta" style="margin-bottom:12px">${isNew ? 'الكود يُولَّد تلقائياً' : 'الكود: ' + esc(d.code)}</p>
     <form id="pform" autocomplete="off">
+      <div class="fg"><label>الفئة *</label><select name="category" ${isNew?'':'disabled'}>${S.cats.map(c=>`<option value="${esc(c.id)}" ${c.id===d.cat?'selected':''}>${esc(c.id)} · ${esc(c.name)}</option>`).join('')}</select>${isNew?'<div class="hint">يبدأ كود المنتج بحرف الفئة</div>':'<div class="hint">لا تتغير الفئة بعد الإنشاء لأن الكود مرتبط بها</div>'}</div>
       <div class="fg"><label>اسم المنتج *</label><input type="text" name="name" required maxlength="120" value="${esc(d.name)}"></div>
       <div class="g2">
         <div class="fg"><label>سعر التجزئة (دج) *</label><input type="number" inputmode="numeric" name="price" required min="0" value="${esc(d.price)}"></div>
@@ -673,7 +683,7 @@ function openProductForm(p){
     e.preventDefault();
     const f = form.elements, btn = $('#psave');
     const body = {
-      code: d.code, name:f.name.value, price:f.price.value, ws:f.ws.value, old:f.old.value,
+      code: d.code, category: isNew ? f.category.value : d.cat, name:f.name.value, price:f.price.value, ws:f.ws.value, old:f.old.value,
       badge:f.badge.value, image:f.image.value.trim(), applied:f.applied.value.trim(),
       stock:f.stock.value, active:f.active.checked
     };
