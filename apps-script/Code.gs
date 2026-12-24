@@ -94,7 +94,7 @@ function createOrder(data) {
     items.push({ code: clean(i.code).slice(0, 30), name: clean(i.name || 'Item').slice(0, 120), qty: q, price: Number(i.price) || 0 });
   }
 
-  const productsText = items.map(i => i.name + ' x' + i.qty).join(', ');
+  const productsText = items.map(i => i.name + (i.code ? ' [' + i.code + ']' : '') + ' x' + i.qty).join(', ');
   const totalQty = items.reduce((s, i) => s + i.qty, 0);
   const total = Number(data.totalPrice || data.total) || 0;
   const address = [data.district, data.address].filter(Boolean).map(clean).join(' - ');
@@ -114,7 +114,7 @@ function createOrder(data) {
   sheet.getRange(sheet.getLastRow(), COL.PHONE).setNumberFormat('@').setValue(phone);
 
   notifyNewOrder({ id:orderId, type:orderType, name:name, phone:phone, wilaya:wilaya, commune:commune,
-                   products:productsText, total:total });
+                   products:productsText, items:items, total:total });
 
   return json({ success:true, orderId:orderId, orderNumber:orderId, message:'Order saved' });
 }
@@ -131,7 +131,10 @@ function notifyNewOrder(o) {
     '👤 ' + o.name + '\n' +
     '📞 ' + o.phone + '\n' +
     '📍 ' + o.wilaya + ' - ' + o.commune + '\n' +
-    '📦 ' + o.products + '\n' +
+    '📦 ' + (o.items && o.items.length ? o.items.map(function (i) {
+      const cat = i.code ? CATEGORIES.filter(function (c) { return c.id === normCat('', i.code); })[0] : null;
+      return '• ' + i.name + (i.code ? ' [' + i.code + (cat ? ' · ' + cat.name : '') + ']' : '') + ' ×' + i.qty;
+    }).join('\n') : o.products) + '\n' +
     '💰 ' + o.total + ' دج';
 
   const token = props.getProperty('TELEGRAM_BOT_TOKEN');

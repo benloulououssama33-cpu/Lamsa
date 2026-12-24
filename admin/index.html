@@ -428,7 +428,7 @@ function renderOrdersList(){
       <div class="row"><span class="name">${esc(o.name)}</span><span class="badge st-${esc(o.status)}">${esc(STATUS[o.status]||o.status)}</span></div>
       <div class="meta">${esc(o.id)} · ${esc(ago(o.date))} · ${o.type==='wholesale'?'جملة':'تجزئة'}</div>
       <div class="meta">${esc(o.wilaya)}${o.commune?' - '+esc(o.commune):''}</div>
-      <div class="items">${esc(o.productsText)}</div>
+      <div class="items">${esc(itemsText(o))}</div>
       <div class="row"><b class="total">${money(o.total)}</b><span class="meta">${o.qty} قطعة</span></div>
     </article>`).join('') + (list.length>300 ? `<div class="sync">يُعرض أحدث 300 طلب، استعملي البحث للمزيد</div>` : '');
 }
@@ -437,12 +437,23 @@ $('#view').addEventListener('click', e=>{
   if(c){ const o = S.orders.find(x => x.type+':'+x.id === c.dataset.k); if(o) openOrder(o); }
 });
 
+// فئة المنتج من بادئة كوده (A-01 → كامل)
+function itemCatLabel(code){
+  const m = /^([A-Za-z])-/.exec(String(code||'')); if(!m) return '';
+  const c = S.cats.find(x=>x.id===m[1].toUpperCase()); return c ? c.name : '';
+}
+function itemTag(i){ const l = itemCatLabel(i.code); return i.code ? i.code + (l ? ' · ' + l : '') : ''; }
+function itemsText(o){
+  return (o.items && o.items.length)
+    ? o.items.map(i => i.name + (i.code ? ' [' + itemTag(i) + ']' : '') + ' ×' + i.qty).join('، ')
+    : o.productsText;
+}
 function orderMessage(o){
-  return `السلام عليكم ${o.name} 🌸\nمعكِ متجر لمسة بخصوص طلبكِ رقم ${o.id}:\n${o.productsText}\nالمجموع: ${fmt(o.total)} دج (الدفع عند الاستلام)\nهل نؤكد الطلب؟`;
+  return `السلام عليكم ${o.name} 🌸\nمعكِ متجر لمسة بخصوص طلبكِ رقم ${o.id}:\n${itemsText(o)}\nالمجموع: ${fmt(o.total)} دج (الدفع عند الاستلام)\nهل نؤكد الطلب؟`;
 }
 function openOrder(o){
   const itemsHtml = (o.items && o.items.length)
-    ? o.items.map(i=>`<div class="line"><span>${esc(i.name)} × ${esc(i.qty)}</span><b>${money((i.price||0)*(i.qty||0))}</b></div>`).join('')
+    ? o.items.map(i=>`<div class="line"><span>${esc(i.name)} × ${esc(i.qty)}${itemTag(i)?`<small style="display:block;color:var(--ink-3);font-size:12px;margin-top:2px">${esc(itemTag(i))}</small>`:''}</span><b>${money((i.price||0)*(i.qty||0))}</b></div>`).join('')
     : `<div class="line"><span>${esc(o.productsText)}</span></div>`;
   const wa = normPhoneWa(o.phone);
   openSheet(`
@@ -524,7 +535,7 @@ function renderStats(){
   const prod = {}, wil = {};
   inRange.filter(o=>o.status!=='Cancelled' && o.status!=='Returned').forEach(o=>{
     const its = (o.items && o.items.length) ? o.items : parseLegacyItems(o.productsText);
-    its.forEach(i=>{ const k=i.name||i.code; prod[k]=(prod[k]||0)+(+i.qty||0); });
+    its.forEach(i=>{ const k=(i.code?i.code+' · ':'')+(i.name||i.code); prod[k]=(prod[k]||0)+(+i.qty||0); });
     wil[o.wilaya] = (wil[o.wilaya]||0) + 1;
   });
   const top = obj => Object.entries(obj).sort((a,b)=>b[1]-a[1]).slice(0,6);
