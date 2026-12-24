@@ -93,7 +93,7 @@ function createOrder(data) {
   const total = Number(data.totalPrice || data.total) || 0;
   const address = [data.district, data.address].filter(Boolean).map(clean).join(' - ');
 
-  const sheet = getSheet(orderType === 'retail' ? SHEET_RETAIL : SHEET_WHOLESALE);
+  const sheet = getOrCreateSheet(orderType === 'retail' ? SHEET_RETAIL : SHEET_WHOLESALE, HEADERS);
   ensureHeaders(sheet);
   const orderId = generateOrderId(orderType === 'retail' ? 'RET' : 'WHS');
 
@@ -107,7 +107,53 @@ function createOrder(data) {
   // الهاتف كنص حتى لا يضيع الصفر في البداية
   sheet.getRange(sheet.getLastRow(), COL.PHONE).setNumberFormat('@').setValue(phone);
 
+  notifyNewOrder({ id:orderId, type:orderType, name:name, phone:phone, wilaya:wilaya, commune:commune,
+                   products:productsText, total:total });
+
   return json({ success:true, orderId:orderId, orderNumber:orderId, message:'Order saved' });
+}
+
+/* ═════════════ إشعارات الطلبات الجديدة ═════════════
+   تيليجرام: خصائص السكربت TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID (يقبل عدة أرقام بفاصلة)
+   بريد:     خاصية NOTIFY_EMAIL
+   أي فشل في الإشعار لا يمنع حفظ الطلب. */
+
+function notifyNewOrder(o) {
+  const props = PropertiesService.getScriptProperties();
+  const text = '🛍 طلب جديد ' + (o.type === 'wholesale' ? '(جملة)' : '(تجزئة)') + '\n' +
+    '#' + o.id + '\n' +
+    '👤 ' + o.name + '\n' +
+    '📞 ' + o.phone + '\n' +
+    '📍 ' + o.wilaya + ' - ' + o.commune + '\n' +
+    '📦 ' + o.products + '\n' +
+    '💰 ' + o.total + ' دج';
+
+  const token = props.getProperty('TELEGRAM_BOT_TOKEN');
+  const chat = props.getProperty('TELEGRAM_CHAT_ID');
+  if (token && chat) {
+    // عدة أرقام مفصولة بفاصلة: 111,222
+    String(chat).split(',').map(function (c) { return c.trim(); }).filter(Boolean).forEach(function (id) {
+      try {
+        UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+          method: 'post', muteHttpExceptions: true,
+          payload: { chat_id: id, text: text }
+        });
+      } catch (err) { console.error('telegram: ' + err.message); }
+    });
+  }
+
+  const email = props.getProperty('NOTIFY_EMAIL');
+  if (email) {
+    try { MailApp.sendEmail(email, 'طلب جديد #' + o.id + ' - لمسة', text); }
+    catch (err) { console.error('mail: ' + err.message); }
+  }
+}
+
+// للتجربة من المحرر بعد ضبط الخصائص: يرسل إشعاراً تجريبياً
+function testNotification() {
+  notifyNewOrder({ id:'TEST-0001', type:'retail', name:'تجربة', phone:'0550000000',
+                   wilaya:'الجزائر', commune:'الجزائر الوسطى', products:'منتج تجريبي x1', total:1000 });
+  return 'sent';
 }
 
 /* ═════════════ نقاط عامة (بدون دخول) ═════════════ */
