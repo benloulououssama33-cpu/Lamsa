@@ -27,7 +27,12 @@ const CATEGORIES = [
   { id:'D', name:'أصابع' }, { id:'F', name:'الأرجل' }, { id:'H', name:'تاتو' },
   { id:'J', name:'خلخال' }, { id:'M', name:'تاتو وخلخال' }, { id:'N', name:'اليد' }
 ];
-const PRODUCT_HEADERS = ['Code','Name','Price','Wholesale','OldPrice','Category','Badge','Image','Applied','Active'];
+const PRODUCT_HEADERS = ['Code','Name','Price','Wholesale','OldPrice','Category','Badge','Image','Applied','Active','Image3'];
+const SHEET_INVOICES = 'Invoices';
+const SHEET_STOCKLOG = 'StockLog';
+const INVOICE_HEADERS = ['Invoice ID','Date','Type','Party','Phone','Address','Items','Total','Discount','Notes','StockApplied','OrderRef'];
+const STOCKLOG_HEADERS = ['Date','Code','Change','Before','After','Source'];
+const API_VERSION = 3;   // يزيد عند إضافة ميزات؛ التطبيق يحذّر إن كان الخادم أقدم
 const STOCK_HEADERS = ['Code','Stock'];
 
 const STATUSES = ['New','Confirmed','Shipped','Delivered','Returned','Cancelled'];
@@ -94,6 +99,11 @@ function createOrder(data) {
     items.push({ code: clean(i.code).slice(0, 30), name: clean(i.name || 'Item').slice(0, 120), qty: q, price: Number(i.price) || 0 });
   }
 
+  // نُلحق فئة كل منتج بالطلب (من ورقة المنتجات، وإلا من بادئة الكود)
+  let catByCode = {};
+  try { (loadProducts(true) || []).forEach(function (pr) { catByCode[pr.code] = pr.cat; }); } catch (e) { catByCode = {}; }
+  items.forEach(function (i) { if (i.code) i.cat = catByCode[i.code] || normCat('', i.code); });
+
   const productsText = items.map(i => i.name + (i.code ? ' [' + i.code + ']' : '') + ' x' + i.qty).join(', ');
   const totalQty = items.reduce((s, i) => s + i.qty, 0);
   const total = Number(data.totalPrice || data.total) || 0;
@@ -132,7 +142,7 @@ function notifyNewOrder(o) {
     '📞 ' + o.phone + '\n' +
     '📍 ' + o.wilaya + ' - ' + o.commune + '\n' +
     '📦 ' + (o.items && o.items.length ? o.items.map(function (i) {
-      const cat = i.code ? CATEGORIES.filter(function (c) { return c.id === normCat('', i.code); })[0] : null;
+      const cat = i.code ? CATEGORIES.filter(function (c) { return c.id === (i.cat || normCat('', i.code)); })[0] : null;
       return '• ' + i.name + (i.code ? ' [' + i.code + (cat ? ' · ' + cat.name : '') + ']' : '') + ' ×' + i.qty;
     }).join('\n') : o.products) + '\n' +
     '💰 ' + o.total + ' دج';
@@ -181,7 +191,7 @@ function publicProducts() {
   try {
     const list = loadProducts(false);
     if (list === null) return json({ success:false, message:'Products sheet not found' });
-    return json({ success:true, products: list, categories: CATEGORIES });
+    return json({ success:true, v:API_VERSION, products: list, categories: CATEGORIES });
   } catch (err) {
     return json({ success:false, message:'Server error: ' + err.message });
   }
@@ -263,9 +273,14 @@ function adminApi(d) {
   }
   try {
     switch (d.action) {
-      case 'listOrders':    return json({ success:true, orders: listOrders() });
+      case 'listOrders':    return json({ success:true, v:API_VERSION, orders: listOrders() });
+      case 'deleteOrder':   return deleteOrder(d);
+      case 'addStock':      return addStock(d);
+      case 'saveInvoice':   return saveInvoice(d.invoice || {});
+      case 'listInvoices':  return json({ success:true, invoices: listInvoices() });
+      case 'deleteInvoice': return deleteInvoice(d);
       case 'updateStatus':  return updateStatus(d);
-      case 'listProducts':  return json({ success:true, products: loadProducts(true) || [], categories: CATEGORIES });
+      case 'listProducts':  return json({ success:true, v:API_VERSION, products: loadProducts(true) || [], categories: CATEGORIES });
       case 'saveProduct':   return saveProduct(d.product || {});
       case 'setStock':      return setStock(d);
       case 'uploadImage':   return uploadImage(d);
@@ -415,12 +430,187 @@ function writeStock(code, qty) {
   }
 }
 
+/* ───── حذف الطلبات ───── */
+
+function deleteOrder(d) {
+  const type = d.type === 'wholesale' ? 'wholesale' : 'retail';
+  const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(type === 'retail' ? SHEET_RETAIL : SHEET_WHOLESALE);
+  if (!sheet) return json({ success:false, message:'الطلب غير موجود' });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const last = sheet.getLastRow();
+    if (last < 2) return json({ success:false, message:'الطلب غير موجود' });
+    const ids = sheet.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
+    const idx = ids.indexOf(String(d.id));
+    if (idx < 0) return json({ success:false, message:'الطلب غير موجود' });
+    const row = idx + 2;
+    // إن كان المخزون قد خُصم لهذا الطلب نُرجعه قبل الحذف
+    let restored = false;
+    if (sheet.getRange(row, COL.APPLIED).getValue() === 'Y') {
+      adjustStock(parseItems(sheet.getRange(row, COL.ITEMS).getValue()), +1);
+      restored = true;
+    }
+    sheet.deleteRow(row);
+    return json({ success:true, deleted:String(d.id), stockRestored:restored });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ───── إضافة مخزون (تُجمع على الحالي) ───── */
+
+function logStock(code, change, before, after, source) {
+  try {
+    getOrCreateSheet(SHEET_STOCKLOG, STOCKLOG_HEADERS).appendRow([
+      Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss'), code, change, before, after, source
+    ]);
+  } catch (e) { /* السجل ثانوي */ }
+}
+
+// يزيد (أو ينقص إن كانت الكمية سالبة) مخزون كود معيّن ويُرجع { before, after }
+function changeStock(code, delta, source) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = stockSheet();
+    const last = sheet.getLastRow();
+    const codes = last < 2 ? [] : sheet.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]).trim(); });
+    const i = codes.indexOf(code);
+    const before = i >= 0 ? (Number(sheet.getRange(i + 2, 2).getValue()) || 0) : 0;
+    const after = before + delta;
+    if (i >= 0) sheet.getRange(i + 2, 2).setValue(after); else sheet.appendRow([code, after]);
+    logStock(code, delta, before, after, source || 'manual');
+    return { before:before, after:after };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function addStock(d) {
+  const code = clean(d.code);
+  const qty = Math.round(Number(d.qty));
+  if (!code || isNaN(qty) || qty === 0 || Math.abs(qty) > 100000) return json({ success:false, message:'الكمية غير صالحة' });
+  const known = (loadProducts(true) || []).some(function (p) { return p.code === code; });
+  if (!known) return json({ success:false, message:'المنتج غير موجود' });
+  const r = changeStock(code, qty, 'manual');
+  return json({ success:true, code:code, added:qty, before:r.before, stock:r.after });
+}
+
+/* ───── الفواتير ───── */
+// customer: فاتورة بإسم لمسة للزبون. supply: فاتورة توريد سلعة (تزيد المخزون وتُنشئ المنتج الجديد في فئته).
+
+function saveInvoice(inv) {
+  const type = inv.type === 'supply' ? 'supply' : 'customer';
+  const rawItems = Array.isArray(inv.items) ? inv.items : [];
+  if (!rawItems.length || rawItems.length > MAX_ITEMS) return json({ success:false, message:'أضيفي منتجاً واحداً على الأقل' });
+  const party = clean(inv.party).slice(0, 120);
+  if (type === 'customer' && !party) return json({ success:false, message:'اسم الزبون مطلوب' });
+
+  const items = [];
+  for (let k = 0; k < rawItems.length; k++) {
+    const it = rawItems[k];
+    const qty = Math.round(Number(it.qty));
+    const price = Number(it.price);
+    if (isNaN(qty) || qty < 1 || qty > MAX_QTY * 100) return json({ success:false, message:'كمية غير صالحة في السطر ' + (k + 1) });
+    if (isNaN(price) || price < 0) return json({ success:false, message:'سعر غير صالح في السطر ' + (k + 1) });
+
+    let code = clean(it.code).slice(0, 30);
+    let name = clean(it.name).slice(0, 120);
+    let cat = '';
+    if (type === 'supply' && !code) {
+      // منتج جديد: يُنشأ تلقائياً في الفئة المختارة
+      if (!name) return json({ success:false, message:'اسم المنتج الجديد مطلوب في السطر ' + (k + 1) });
+      const r = upsertProduct({
+        name: name, category: it.category, price: Number(it.sellPrice) || price, ws: Number(it.wsPrice) || price,
+        stock: 0, image: it.image || '', active: true
+      });
+      if (!r.success) return json({ success:false, message:r.message });
+      code = r.product.code; name = r.product.name; cat = r.product.cat;
+    } else if (code) {
+      const found = (loadProducts(true) || []).filter(function (x) { return x.code === code; })[0];
+      if (type === 'supply' && !found) return json({ success:false, message:'المنتج ' + code + ' غير موجود' });
+      if (found) { cat = found.cat; if (!name) name = found.name; }
+    }
+    if (!name) return json({ success:false, message:'اسم المنتج مطلوب في السطر ' + (k + 1) });
+    items.push({ code:code, name:name, cat:cat || (code ? normCat('', code) : ''), qty:qty, price:price });
+  }
+
+  const subtotal = items.reduce(function (s, i) { return s + i.qty * i.price; }, 0);
+  const discount = Math.max(0, Number(inv.discount) || 0);
+  const total = Math.max(0, subtotal - discount);
+
+  const invoiceId = generateOrderId(type === 'supply' ? 'SUP' : 'INV');
+  let applied = '';
+  if (type === 'supply') {
+    items.forEach(function (i) { changeStock(i.code, i.qty, invoiceId); });
+    applied = 'Y';
+  } else if (inv.deductStock === true && !inv.orderRef) {
+    const withCode = items.filter(function (i) { return i.code; });
+    if (withCode.length) { adjustStock(withCode, -1); applied = 'Y'; }
+  }
+
+  getOrCreateSheet(SHEET_INVOICES, INVOICE_HEADERS).appendRow([
+    invoiceId, Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss'), type,
+    protect(party), clean(inv.phone).slice(0, 20), protect(clean(inv.address).slice(0, 200)),
+    JSON.stringify(items), total, discount, protect(clean(inv.notes).slice(0, 300)), applied, clean(inv.orderRef).slice(0, 40)
+  ]);
+  return json({ success:true, invoice: invoiceFromRow([invoiceId, Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss'), type, party, clean(inv.phone), clean(inv.address), JSON.stringify(items), total, discount, clean(inv.notes), applied, clean(inv.orderRef)]) });
+}
+
+function invoiceFromRow(r) {
+  const items = parseItems(r[6]);
+  return {
+    id: String(r[0]), date: fmtDate(r[1]), type: String(r[2]), party: String(r[3] || ''),
+    phone: String(r[4] || ''), address: String(r[5] || ''), items: items,
+    subtotal: items.reduce(function (s, i) { return s + (Number(i.qty) || 0) * (Number(i.price) || 0); }, 0),
+    total: Number(r[7]) || 0, discount: Number(r[8]) || 0, notes: String(r[9] || ''),
+    stockApplied: r[10] === 'Y', orderRef: String(r[11] || '')
+  };
+}
+
+function listInvoices() {
+  const sh = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_INVOICES);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, INVOICE_HEADERS.length).getValues();
+  const out = rows.filter(function (r) { return r[0]; }).map(invoiceFromRow);
+  out.sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+  return out.slice(0, 500);
+}
+
+function deleteInvoice(d) {
+  const sh = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_INVOICES);
+  if (!sh || sh.getLastRow() < 2) return json({ success:false, message:'الفاتورة غير موجودة' });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (r) { return String(r[0]); });
+    const idx = ids.indexOf(String(d.id));
+    if (idx < 0) return json({ success:false, message:'الفاتورة غير موجودة' });
+    const row = sh.getRange(idx + 2, 1, 1, INVOICE_HEADERS.length).getValues()[0];
+    const inv = invoiceFromRow(row);
+    let reversed = false;
+    if (inv.stockApplied) {
+      inv.items.forEach(function (i) {
+        if (!i.code) return;
+        changeStock(i.code, inv.type === 'supply' ? -i.qty : +i.qty, 'حذف ' + inv.id);
+      });
+      reversed = true;
+    }
+    sh.deleteRow(idx + 2);
+    return json({ success:true, deleted:inv.id, stockReversed:reversed });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /* ───── المنتجات ───── */
 
 function productsSheet(create) {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   let sh = ss.getSheetByName(SHEET_PRODUCTS);
   if (!sh && create) sh = getOrCreateSheet(SHEET_PRODUCTS, PRODUCT_HEADERS);
+  if (sh && create && sh.getRange(1, 11).getValue() !== 'Image3') sh.getRange(1, 11).setValue('Image3').setFontWeight('bold');
   return sh;
 }
 
@@ -447,6 +637,7 @@ function loadProducts(includeInactive) {
       badge: r[6] ? String(r[6]) : null,
       image: String(r[7] || ''),
       applied: String(r[8] || ''),
+      image3: String(r[10] || ''),
       active: active,
       stock: stock[code] === undefined ? 0 : stock[code]
     });
@@ -465,19 +656,25 @@ function normCat(value, code) {
 }
 
 function saveProduct(p) {
+  return json(upsertProduct(p));
+}
+
+// يُنشئ المنتج أو يحدّثه. تُرجع كائناً عادياً { success, message | product }
+function upsertProduct(p) {
   const name = clean(p.name);
   const price = Number(p.price);
   const ws = Number(p.ws);
-  if (!name) return json({ success:false, message:'اسم المنتج مطلوب' });
-  if (isNaN(price) || price < 0) return json({ success:false, message:'السعر غير صالح' });
-  if (isNaN(ws) || ws < 0) return json({ success:false, message:'سعر الجملة غير صالح' });
+  if (!name) return { success:false, message:'اسم المنتج مطلوب' };
+  if (isNaN(price) || price < 0) return { success:false, message:'السعر غير صالح' };
+  if (isNaN(ws) || ws < 0) return { success:false, message:'سعر الجملة غير صالح' };
 
   const old = p.old === '' || p.old === null || p.old === undefined ? '' : Number(p.old);
-  if (old !== '' && (isNaN(old) || old < 0)) return json({ success:false, message:'السعر القديم غير صالح' });
+  if (old !== '' && (isNaN(old) || old < 0)) return { success:false, message:'السعر القديم غير صالح' };
 
   const image = cleanUrl(p.image);
   const applied = cleanUrl(p.applied);
-  if (image === null || applied === null) return json({ success:false, message:'رابط الصورة غير صالح' });
+  const image3 = cleanUrl(p.image3);
+  if (image === null || applied === null || image3 === null) return { success:false, message:'رابط الصورة غير صالح' };
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -488,13 +685,14 @@ function saveProduct(p) {
     const codes = last < 2 ? [] : sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]).trim(); });
 
     code = clean(p.code);
-    if (code && !/^[A-Za-z0-9_-]{1,20}$/.test(code)) return json({ success:false, message:'كود المنتج غير صالح' });
+    if (code && !/^[A-Za-z0-9_-]{1,20}$/.test(code)) return { success:false, message:'كود المنتج غير صالح' };
+    // الفئة تُحفظ صراحةً في عمودها؛ تغييرها لا يغيّر الكود (حتى لا ينكسر المخزون والطلبات)
     const cat = normCat(p.category || p.cat, code);
     if (!code) code = nextCode(codes, cat);
 
     const row = [
       code, protect(name), price, ws, old, cat,
-      protect(clean(p.badge)), image, applied, p.active === false ? 'FALSE' : 'TRUE'
+      protect(clean(p.badge)), image, applied, p.active === false ? 'FALSE' : 'TRUE', image3
     ];
     const i = codes.indexOf(code);
     if (i >= 0) sh.getRange(i + 2, 1, 1, PRODUCT_HEADERS.length).setValues([row]);
@@ -511,7 +709,7 @@ function saveProduct(p) {
     if (stockMap(sheet)[code] === undefined) writeStock(code, 0);
   }
   const saved = (loadProducts(true) || []).filter(function (x) { return x.code === code; })[0];
-  return json({ success:true, product:saved });
+  return { success:true, product:saved };
 }
 
 function nextCode(existing, cat) {
