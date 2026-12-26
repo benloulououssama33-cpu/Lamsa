@@ -1,6 +1,6 @@
 /* Service worker بسيط: يحفظ هيكل التطبيق فقط. بيانات الطلبات تُجلب دائماً من الخادم. */
-const CACHE = 'lamsa-admin-v1';
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg'];
+const CACHE = 'lamsa-admin-v3';
+const SHELL = ['./', 'index.html', 'admin.css?v=2', 'admin.js?v=2', 'invoices.js?v=2', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
