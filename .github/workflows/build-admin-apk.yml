@@ -32,7 +32,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/app"
           cd "$RUNNER_TEMP/app"
           npm init -y >/dev/null
-          npm install --silent @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install --silent @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/share@7 @capacitor/filesystem@7
           mkdir www
           cp -r "$GITHUB_WORKSPACE/admin/." www/
           rm -f www/sw.js www/README.md
