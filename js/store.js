@@ -143,6 +143,9 @@
         function phApplied(code){
             return `<div class="gallery__ph gallery__ph--applied"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M78 30v-6a4 4 0 0 0-8 0M70 28v-8a4 4 0 0 0-8 0v4M62 30v-6a4 4 0 0 0-8 0v22"/><path d="M78 26a4 4 0 0 1 8 0v22a20 20 0 0 1-20 20h-4c-6 0-9-2-13-6l-7-7a4 4 0 0 1 6-6l4 4"/><path d="M64 50 q4 8 0 16 M58 56 q3 6 0 12" stroke-width="1"/></svg><span>على اليد</span></div>`;
         }
+        function imgList(p){
+            return [[p.image,'الستيكر'],[p.applied,'على اليد'],[p.image3,'صورة إضافية']].filter(x=>x[0]);
+        }
         function mediaHTML(p, which){
             const url = which==='applied' ? p.applied : p.image;
             return url ? `<img src="${url}" alt="${p.name} - ${which==='applied'?'على اليد':'الستيكر'}" loading="lazy">`
@@ -268,14 +271,13 @@
                        : p.stock<=5 ? `<p class="ps__hint">بقيت ${p.stock} قطع فقط</p>` : '';
             $('#psBody').innerHTML = `<div class="ps">
                 <div>
-                    <div class="ps__main">
-                        <div class="gallery__slide on" data-slide="0">${mediaHTML(p,'image')}</div>
-                        <div class="gallery__slide" data-slide="1">${mediaHTML(p,'applied')}</div>
+                    <div class="ps__main" data-zoom="0">
+                        ${(()=>{ const L=imgList(p); const slides=[['image',0],['applied',1],['image3',2]];
+                            if(!L.length) return `<div class="gallery__slide on" data-slide="0">${mediaHTML(p,'image')}</div>`;
+                            return L.map((x,i)=>`<div class="gallery__slide ${i?'':'on'}" data-slide="${i}"><img src="${x[0]}" alt="${p.name} - ${x[1]}" loading="${i?'lazy':'eager'}"></div>`).join(''); })()}
+                        ${imgList(p).length?'<span class="ps__zoomhint">اضغطي للتكبير 🔍</span>':''}
                     </div>
-                    <div class="ps__thumbs">
-                        <button type="button" class="ps__thumb on" data-pg="0" aria-label="صورة الستيكر">${mediaHTML(p,'image')}</button>
-                        <button type="button" class="ps__thumb" data-pg="1" aria-label="صورة على اليد">${mediaHTML(p,'applied')}</button>
-                    </div>
+                    ${imgList(p).length>1?`<div class="ps__thumbs">${imgList(p).map((x,i)=>`<button type="button" class="ps__thumb ${i?'':'on'}" data-pg="${i}" aria-label="${x[1]}"><img src="${x[0]}" alt="" loading="lazy"></button>`).join('')}</div>`:''}
                 </div>
                 <div class="ps__info">
                     <h2>${p.name}</h2>
@@ -290,6 +292,40 @@
                     <div class="ps__details"><b>تفاصيل المنتج</b><br>الفئة: ${catName(p.cat)}<br>الكود: ${p.code}<br>${wing==='wholesale'?'السعر المعروض سعر الجملة.':'يمكنك الطلب بالتجزئة أو بالجملة من أعلى الصفحة.'}</div>
                 </div>
             </div>`;
+        }
+
+
+        /*  LIGHTBOX: عارض صور بملء الشاشة (سحب/أسهم/تكبير بالنقر المزدوج) */
+        function openLightbox(urls, start){
+            let i=start||0, z=1, tx=0, ty=0, sx=0, sy=0, drag=false, moved=false;
+            const el=document.createElement('div'); el.className='lbx'; el.setAttribute('role','dialog'); el.setAttribute('aria-modal','true');
+            el.innerHTML=`<button class="lbx__x" aria-label="إغلاق">✕</button>
+                ${urls.length>1?'<button class="lbx__nav lbx__nav--p" aria-label="السابقة">›</button><button class="lbx__nav lbx__nav--n" aria-label="التالية">‹</button><div class="lbx__dots"></div>':''}
+                <div class="lbx__stage"><img class="lbx__img" alt="" draggable="false"></div>`;
+            document.body.appendChild(el);
+            const img=el.querySelector('.lbx__img'), stage=el.querySelector('.lbx__stage'), dots=el.querySelector('.lbx__dots');
+            const apply=()=>{ img.style.transform=`translate(${tx}px,${ty}px) scale(${z})`; el.classList.toggle('zoomed',z>1); };
+            function show(n){ i=(n+urls.length)%urls.length; z=1;tx=0;ty=0; img.classList.remove('on'); img.src=urls[i]; apply(); img.onload=()=>img.classList.add('on'); if(img.complete) img.classList.add('on');
+                if(dots) dots.innerHTML=urls.map((_,k)=>`<i class="${k===i?'on':''}"></i>`).join(''); }
+            function close(){ document.removeEventListener('keydown',key); el.classList.add('out'); setTimeout(()=>el.remove(),180); }
+            function key(e){ if(e.key==='Escape') close(); else if(e.key==='ArrowLeft') show(i+1); else if(e.key==='ArrowRight') show(i-1); }
+            document.addEventListener('keydown',key);
+            el.querySelector('.lbx__x').onclick=close;
+            const bp=el.querySelector('.lbx__nav--p'), bn=el.querySelector('.lbx__nav--n');
+            if(bp) bp.onclick=()=>show(i-1); if(bn) bn.onclick=()=>show(i+1);
+            stage.addEventListener('click',e=>{ if(moved){moved=false;return;} if(z!==1) return; const r=img.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) close(); });
+            stage.addEventListener('dblclick',()=>{ z = z>1?1:2.5; tx=0;ty=0; apply(); });
+            stage.addEventListener('wheel',e=>{ e.preventDefault(); z=Math.min(5,Math.max(1,z*(e.deltaY<0?1.15:0.87))); if(z===1){tx=0;ty=0;} apply(); },{passive:false});
+            let pinch=0, pz=1;
+            stage.addEventListener('pointerdown',e=>{ drag=true; moved=false; sx=e.clientX; sy=e.clientY; stage.setPointerCapture&&stage.setPointerCapture(e.pointerId); });
+            stage.addEventListener('pointermove',e=>{ if(!drag) return; const dx=e.clientX-sx, dy=e.clientY-sy;
+                if(z>1){ tx+=dx; ty+=dy; sx=e.clientX; sy=e.clientY; moved=true; apply(); } else if(Math.abs(dx)>8) moved=true; });
+            stage.addEventListener('pointerup',e=>{ if(!drag) return; drag=false; const dx=e.clientX-sx;
+                if(z===1 && Math.abs(dx)>50 && urls.length>1){ show(dx<0 ? i+1 : i-1); } });
+            stage.addEventListener('touchstart',e=>{ if(e.touches.length===2){ pinch=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY); pz=z; } },{passive:true});
+            stage.addEventListener('touchmove',e=>{ if(e.touches.length===2&&pinch){ const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY); z=Math.min(5,Math.max(1,pz*d/pinch)); if(z===1){tx=0;ty=0;} apply(); moved=true; } },{passive:true});
+            stage.addEventListener('touchend',()=>{ pinch=0; },{passive:true});
+            show(i);
         }
 
         /*  GALLERY LOGIC  */
@@ -661,6 +697,8 @@
             const open = e.target.closest('[data-open]');
             if(open && !e.target.closest('.pcard__add')){ openProduct(open.dataset.open); return; }
             if(e.target.closest('#psheet [data-close]')){ closeProduct(); return; }
+            const zm = e.target.closest('#psheet .ps__main');
+            if(zm && sheetP){ const L=imgList(sheetP); if(L.length){ const cur=[...zm.querySelectorAll('.gallery__slide')].findIndex(x=>x.classList.contains('on')); openLightbox(L.map(x=>x[0]),Math.max(0,cur)); return; } }
             const pg = e.target.closest('#psheet [data-pg]');
             if(pg){ const i=+pg.dataset.pg; $$('#psheet .ps__main .gallery__slide').forEach((x,k)=>x.classList.toggle('on',k===i)); $$('#psheet .ps__thumb').forEach((x,k)=>x.classList.toggle('on',k===i)); return; }
             const q = e.target.closest('#psheet [data-q]');
@@ -787,7 +825,7 @@
                 if(Array.isArray(data.categories) && data.categories.length) categories = data.categories;
                 const next = data.products.map((p,i)=>({
                     id:i+1, code:p.code, name:p.name, price:p.price, ws:p.ws, old:p.old, cat:normCat(p.cat,p.code),
-                    badge:p.badge||null, stock:p.stock, image:p.image||'', applied:p.applied||''
+                    badge:p.badge||null, stock:p.stock, image:p.image||'', applied:p.applied||'', image3:p.image3||''
                 }));
                 products.length = 0;
                 next.forEach(p=>products.push(p));

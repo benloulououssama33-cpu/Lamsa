@@ -122,12 +122,14 @@ $('#logoutBtn').addEventListener('click', ()=>{ if(confirm('تسجيل الخر�
 function switchTab(tab){
   S.tab = tab;
   $$('.tab').forEach(t=>t.classList.toggle('on', t.dataset.tab===tab));
-  $('#fab').classList.toggle('hidden', tab!=='products');
-  $('#subtitle').textContent = { orders:'إدارة الطلبات', stats:'الإحصائيات', products:'المنتجات والمخزون' }[tab];
+  $('#fab').classList.toggle('hidden', tab!=='products' && tab!=='invoices');
+  $('#fab').lastChild.textContent = tab==='invoices' ? 'فاتورة جديدة' : 'منتج جديد';
+  $('#subtitle').textContent = { orders:'إدارة الطلبات', stats:'الإحصائيات', products:'المنتجات والمخزون', invoices:'الفواتير' }[tab];
   $('#view').scrollTop = 0;
   if(tab==='orders') renderOrdersShell();
   if(tab==='stats') renderStats();
   if(tab==='products') renderProductsShell();
+  if(tab==='invoices' && window.LA && LA.renderInvoices) LA.renderInvoices();
 }
 $('#tabs').addEventListener('click', e=>{ const b = e.target.closest('.tab'); if(b) switchTab(b.dataset.tab); });
 
@@ -144,9 +146,14 @@ async function refresh(silent){
 }
 $('#refreshBtn').addEventListener('click', ()=>refresh(false));
 
+/* ═════════ تنبيه: الخادم قديم ═════════ */
+const NEED_V = 3;
+function checkServer(data){ $('#srvWarn').classList.toggle('hidden', !!(data && data.v >= NEED_V)); }
+
 /* ═════════ الطلبات ═════════ */
 async function loadOrders(silent){
   const data = await api('listOrders');
+  checkServer(data);
   const fresh = data.orders || [];
   if(S.knownIds){
     const added = fresh.filter(o => !S.knownIds.has(o.type+':'+o.id) && o.status==='New');
@@ -264,7 +271,28 @@ function openOrder(o){
     <div class="sec-title">تغيير الحالة</div>
     <div class="stgrid" id="stgrid">${STATUS_KEYS.map(k=>`<button class="stbtn st-${k} ${o.status===k?'on':''}" data-s="${k}">${STATUS[k]}</button>`).join('')}</div>
     <p class="meta" style="margin-top:10px">${o.stockApplied ? '✔ تم خصم المخزون لهذا الطلب' : 'المخزون يُخصم تلقائياً عند التأكيد، ويُرجَع عند الإلغاء أو الإرجاع.'}</p>
+    <div class="actions" style="margin-top:14px">
+      <button class="btn btn--dark" id="mkInvoice">🧾 إنشاء فاتورة</button>
+      <button class="btn btn--danger" id="delOrder">🗑 حذف الطلب</button>
+    </div>
   `);
+  $('#mkInvoice').onclick = ()=>{ hideSheetNow(); switchTab('invoices'); setTimeout(()=>LA.openInvoiceForm({ type:'customer', party:o.name, phone:o.phone,
+    address:[o.wilaya,o.commune,o.address].filter(Boolean).join(' - '), orderRef:o.id,
+    items:(o.items&&o.items.length?o.items:[]).map(i=>({code:i.code||'', name:i.name, qty:i.qty, price:i.price})) }), 60); };
+  $('#delOrder').onclick = async ()=>{
+    const msg = 'حذف الطلب ' + o.id + ' نهائياً؟' + (o.stockApplied ? '\nسيُرجَع المخزون الذي خُصم له.' : '') + '\nلا يمكن التراجع.';
+    if(!confirm(msg)) return;
+    const b = $('#delOrder'); b.disabled = true; b.textContent = 'جارٍ الحذف…';
+    try{
+      const r = await api('deleteOrder', { type:o.type, id:o.id });
+      S.orders = S.orders.filter(x=>!(x.type===o.type && x.id===o.id));
+      if(S.knownIds) S.knownIds.delete(o.type+':'+o.id);
+      S.loaded.products = false;
+      updateNewDot(); renderOrdersList();
+      toast('تم حذف الطلب' + (r.stockRestored ? ' وإرجاع المخزون' : ''));
+      closeSheet();
+    }catch(ex){ toast(ex.message,'err'); b.disabled=false; b.textContent='🗑 حذف الطلب'; }
+  };
   $('#copyAddr').onclick = ()=>{
     const txt = [o.name, o.phone, o.wilaya + ' - ' + o.commune, o.address].filter(Boolean).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(()=>toast('تم نسخ بيانات الزبونة'), ()=>toast('تعذر النسخ','err'));
@@ -357,6 +385,7 @@ function renderStats(){
 /* ═════════ المنتجات والمخزون ═════════ */
 async function loadProducts(){
   const data = await api('listProducts');
+  checkServer(data);
   S.products = data.products || []; S.loaded.products = true;
   if(Array.isArray(data.categories) && data.categories.length) S.cats = data.categories;
 }
@@ -402,6 +431,7 @@ function renderProductsList(){
     return `<div class="prow ${p.active?'':'off'}" data-code="${esc(p.code)}">
       <div class="thumb">${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : 'بدون صورة'}</div>
       <div class="pinfo" data-edit="1"><b>${esc(p.name)}</b><small>${esc(p.code)} · ${esc(catLabel(p.cat))} · ${fmt(p.price)} / جملة ${fmt(p.ws)}${p.active?'':' · مخفي'}</small></div>
+      <button class="addstock" data-act="add" aria-label="إدخال مخزون جديد" title="إدخال مخزون جديد">📥</button>
       <div class="stepper"><button data-act="inc" aria-label="زيادة">+</button><input type="number" inputmode="numeric" value="${p.stock}" class="${p.stock<=0?'out':p.stock<=5?'low':''}" aria-label="المخزون"><button data-act="dec" aria-label="نقصان">−</button></div>
     </div>`;
   }).join('');
@@ -426,6 +456,7 @@ $('#view').addEventListener('click', e=>{
   const row = e.target.closest('.prow'); if(!row) return;
   const p = S.products.find(x=>x.code===row.dataset.code); if(!p) return;
   const act = e.target.closest('[data-act]');
+  if(act && act.dataset.act==='add'){ openAddStock(p); return; }
   if(act){ applyStock(row, p, p.stock + (act.dataset.act==='inc' ? 1 : -1)); return; }
   if(e.target.closest('[data-edit]')) openProductForm(p);
 });
@@ -434,17 +465,42 @@ $('#view').addEventListener('change', e=>{
   const row = e.target.closest('.prow'); const p = S.products.find(x=>x.code===row.dataset.code);
   if(p) applyStock(row, p, e.target.value);
 });
-$('#fab').addEventListener('click', ()=>openProductForm(null));
+$('#fab').addEventListener('click', ()=>{ if(S.tab==='invoices' && window.LA) LA.openInvoiceForm(null); else openProductForm(null); });
+
+/* ───── إدخال مخزون جديد: الكمية الواصلة تُجمع على الحالي ───── */
+function openAddStock(p){
+  openSheet(`
+    <h2>إدخال مخزون</h2>
+    <p class="meta">${esc(p.name)} · ${esc(p.code)}</p>
+    <form id="asForm" autocomplete="off">
+      <div class="asbox"><div><small>المخزون الحالي</small><b id="asNow">${p.stock}</b></div><div class="asplus">+</div>
+        <div><small>الكمية الجديدة</small><input type="number" inputmode="numeric" id="asQty" min="1" placeholder="0" required></div>
+        <div class="asplus">=</div><div><small>المخزون بعد الإضافة</small><b id="asAfter" class="gold">${p.stock}</b></div></div>
+      <button class="btn btn--gold btn--block" id="asSave" type="submit">إضافة إلى المخزون</button>
+    </form>`);
+  const inp = $('#asQty'); setTimeout(()=>inp.focus(), 120);
+  inp.addEventListener('input', ()=>{ $('#asAfter').textContent = p.stock + (Math.round(Number(inp.value))||0); });
+  $('#asForm').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const q = Math.round(Number(inp.value)); if(!q) return;
+    const b = $('#asSave'); b.disabled = true; b.textContent = 'جارٍ الحفظ…';
+    try{
+      const r = await api('addStock', { code:p.code, qty:q });
+      p.stock = r.stock; toast('أُضيف ' + q + ' قطعة · المخزون الآن ' + r.stock);
+      closeSheet(); renderProductsList();
+    }catch(ex){ toast(ex.message,'err'); b.disabled=false; b.textContent='إضافة إلى المخزون'; }
+  });
+}
 
 /* ───── نموذج المنتج ───── */
 function openProductForm(p){
   const isNew = !p;
-  const d = p || { code:'', cat:(S.pf.c!=='all'?S.pf.c:'D'), name:'', price:450, ws:320, old:'', badge:'', image:'', applied:'', active:true, stock:20 };
+  const d = p || { code:'', cat:(S.pf.c!=='all'?S.pf.c:'D'), name:'', price:450, ws:320, old:'', badge:'', image:'', applied:'', image3:'', active:true, stock:20 };
   openSheet(`
     <h2>${isNew ? 'إضافة منتج جديد' : 'تعديل المنتج'}</h2>
     <p class="meta" style="margin-bottom:12px">${isNew ? 'الكود يُولَّد تلقائياً' : 'الكود: ' + esc(d.code)}</p>
     <form id="pform" autocomplete="off">
-      <div class="fg"><label>الفئة *</label><select name="category" ${isNew?'':'disabled'}>${S.cats.map(c=>`<option value="${esc(c.id)}" ${c.id===d.cat?'selected':''}>${esc(c.id)} · ${esc(c.name)}</option>`).join('')}</select>${isNew?'<div class="hint">يبدأ كود المنتج بحرف الفئة</div>':'<div class="hint">لا تتغير الفئة بعد الإنشاء لأن الكود مرتبط بها</div>'}</div>
+      <div class="fg"><label>الفئة *</label><select name="category">${S.cats.map(c=>`<option value="${esc(c.id)}" ${c.id===d.cat?'selected':''}>${esc(c.id)} · ${esc(c.name)}</option>`).join('')}</select><div class="hint">${isNew?'يبدأ كود المنتج بحرف الفئة':'تغيير الفئة ينقل المنتج لفئته الجديدة ويبقى الكود كما هو'}</div></div>
       <div class="fg"><label>اسم المنتج *</label><input type="text" name="name" required maxlength="120" value="${esc(d.name)}"></div>
       <div class="g2">
         <div class="fg"><label>سعر التجزئة (دج) *</label><input type="number" inputmode="numeric" name="price" required min="0" value="${esc(d.price)}"></div>
@@ -455,8 +511,9 @@ function openProductForm(p){
         <div class="fg"><label>المخزون</label><input type="number" inputmode="numeric" name="stock" value="${esc(d.stock)}"></div>
       </div>
       <div class="fg"><label>شارة (اختياري)</label><input type="text" name="badge" maxlength="20" placeholder="مثال: جديد" value="${esc(d.badge||'')}"></div>
-      ${imgField('image','صورة الستيكر', d.image)}
-      ${imgField('applied','صورة على اليد (اختياري)', d.applied)}
+      ${imgField('image','الصورة الرئيسية (الستيكر)', d.image)}
+      ${imgField('applied','الصورة الثانية (مثلاً على اليد)', d.applied)}
+      ${imgField('image3','الصورة الثالثة (اختياري)', d.image3)}
       <label class="switch"><span>المنتج ظاهر في المتجر</span><input type="checkbox" name="active" ${d.active?'checked':''}></label>
       <button class="btn btn--gold btn--block" id="psave" type="submit">${isNew ? 'إضافة المنتج' : 'حفظ التعديلات'}</button>
     </form>`);
@@ -483,8 +540,8 @@ function openProductForm(p){
     e.preventDefault();
     const f = form.elements, btn = $('#psave');
     const body = {
-      code: d.code, category: isNew ? f.category.value : d.cat, name:f.name.value, price:f.price.value, ws:f.ws.value, old:f.old.value,
-      badge:f.badge.value, image:f.image.value.trim(), applied:f.applied.value.trim(),
+      code: d.code, category: f.category.value, name:f.name.value, price:f.price.value, ws:f.ws.value, old:f.old.value,
+      badge:f.badge.value, image:f.image.value.trim(), applied:f.applied.value.trim(), image3:f.image3.value.trim(),
       stock:f.stock.value, active:f.active.checked
     };
     btn.disabled = true; btn.textContent = 'جارٍ الحفظ…';
@@ -533,12 +590,16 @@ function openSheet(html){
   if(!S.sheetOpen){ S.sheetOpen = true; try{ history.pushState({sheet:1},''); }catch(e){} }
 }
 function hideSheet(){ S.sheetOpen = false; $('#sheetWrap').classList.add('hidden'); $('#sheet').innerHTML=''; }
+function hideSheetNow(){ if(S.sheetOpen) hideSheet(); }
 function closeSheet(){
   if(!S.sheetOpen) return;
   try{ history.back(); }catch(e){ hideSheet(); }
 }
 window.addEventListener('popstate', ()=>{ if(S.sheetOpen) hideSheet(); });
 $('#sheetWrap').addEventListener('click', e=>{ if(e.target.id==='sheetWrap') closeSheet(); });
+
+/* ═════════ واجهة مشتركة مع invoices.js ═════════ */
+window.LA = { $, $$, esc, fmt, money, toast, api, S, openSheet, closeSheet, hideSheetNow, safeUrl, catLabel, switchTab, shrinkImage, loadProducts };
 
 /* ═════════ تشغيل ═════════ */
 setInterval(()=>{ if(S.token && !document.hidden && S.tab==='orders' && !S.sheetOpen) refresh(true); }, POLL_MS);
