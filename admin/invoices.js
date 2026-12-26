@@ -83,28 +83,117 @@ function invoiceText(inv){
   l.push('', 'الإجمالي: ' + money(inv.total));
   return l.join('\n');
 }
+
+/* ───── تحويل الفاتورة إلى صورة / PDF للمشاركة والطباعة (يعمل داخل التطبيق) ───── */
+const isNativeNow = ()=>{ const C=window.Capacitor; return !!(C && C.isNativePlatform && C.isNativePlatform()); };
+function loadLogo(){ return new Promise(res=>{ const im=new Image(); im.onload=()=>res(im); im.onerror=()=>res(null); im.src='logo.jpg'; }); }
+async function invoiceCanvas(inv){
+  const W=900, P=44, FONT='"Segoe UI",Tahoma,Arial,sans-serif';
+  const cs = catSummary(inv.items);
+  const showCats = cs.length>1 || inv.type==='supply';
+  const extra = (inv.discount?1:0);
+  const H = 600 + inv.items.length*64 + 150 + extra*40 + (showCats? 70+cs.length*40 : 0) + (inv.notes?70:0) + (inv.type==='customer'?80:30);
+  const c = document.createElement('canvas'); c.width=W; c.height=H;
+  const x = c.getContext('2d');
+  x.fillStyle='#fff'; x.fillRect(0,0,W,H); x.direction='rtl';
+  const R=W-P, L=P;
+  const T=(t,px,y,{size=26,bold=false,color='#222',align='right'}={})=>{ x.font=`${bold?'700 ':''}${size}px ${FONT}`; x.fillStyle=color; x.textAlign=align; x.fillText(String(t),px,y); };
+  const logo = await loadLogo();
+  let y=P;
+  if(logo){ x.save(); x.beginPath(); x.arc(R-40,y+40,40,0,7); x.clip(); x.drawImage(logo,R-80,y,80,80); x.restore(); }
+  T('LAMSA لمسة',R-96,y+34,{size:34,bold:true}); T('رشمات الحناء',R-96,y+70,{size:22,color:'#888'});
+  T(TYPE_LABEL[inv.type],L,y+34,{size:32,bold:true,color:'#a8893f',align:'left'}); T(inv.id,L,y+70,{size:22,color:'#888',align:'left'});
+  y+=104; x.fillStyle='#a8893f'; x.fillRect(L,y,W-2*P,3); y+=44;
+  T(inv.type==='supply'?'المورد':'الزبون',R,y,{size:20,color:'#888'}); T('التاريخ',L,y,{size:20,color:'#888',align:'left'});
+  y+=36; T(inv.party||'—',R,y,{size:28,bold:true}); T(inv.date,L,y,{size:26,bold:true,align:'left'});
+  if(inv.phone){ y+=36; T(inv.phone,R,y,{size:24}); }
+  if(inv.address){ y+=34; T(inv.address.slice(0,60),R,y,{size:22}); }
+  if(inv.orderRef){ T('الطلب: '+inv.orderRef,L,y,{size:22,color:'#666',align:'left'}); }
+  y+=36;
+  x.fillStyle='#f4eee2'; x.fillRect(L,y,W-2*P,48);
+  const colQ=R-470, colPr=R-590, colTot=L+110;
+  T('#',R-8,y+32,{size:22,bold:true}); T('المنتج',R-50,y+32,{size:22,bold:true}); T('الكمية',colQ,y+32,{size:22,bold:true,align:'center'});
+  T(inv.type==='supply'?'سعر الشراء':'السعر',colPr,y+32,{size:22,bold:true,align:'center'}); T('المجموع',colTot,y+32,{size:22,bold:true,align:'center'});
+  y+=48;
+  inv.items.forEach((i,k)=>{
+    T(k+1,R-8,y+36,{size:22}); T(String(i.name).slice(0,28),R-50,y+34,{size:24});
+    T((i.code||'')+(i.cat?' · '+(catLabel(i.cat)||i.cat):''),R-50,y+58,{size:17,color:'#999'});
+    T(i.qty,colQ,y+38,{size:24,align:'center'}); T(fmt(i.price),colPr,y+38,{size:24,align:'center'}); T(fmt(i.qty*i.price),colTot,y+38,{size:24,align:'center'});
+    y+=64; x.fillStyle='#eee'; x.fillRect(L,y-2,W-2*P,1);
+  });
+  y+=20;
+  T('المجموع الجزئي',R,y+28,{size:24}); T(money(inv.subtotal),L,y+28,{size:24,align:'left'}); y+=40;
+  if(inv.discount){ T('خصم',R,y+28,{size:24}); T('− '+money(inv.discount),L,y+28,{size:24,align:'left'}); y+=40; }
+  x.fillStyle='#222'; x.fillRect(L,y+4,W-2*P,2); y+=20;
+  T('الإجمالي',R,y+36,{size:32,bold:true}); T(money(inv.total),L,y+36,{size:32,bold:true,align:'left'}); y+=80;
+  if(showCats){ T('حسب الفئة',R,y+24,{size:24,bold:true}); y+=40;
+    cs.forEach(k=>{ T(k.id+' · '+(catLabel(k.id)||''),R,y+22,{size:22}); T(k.qty+' قطعة · '+money(k.value),L,y+22,{size:22,align:'left'}); y+=40; }); y+=10; }
+  if(inv.notes){ T('ملاحظات: '+inv.notes.slice(0,70),R,y+24,{size:22,color:'#666'}); y+=50; }
+  if(inv.type==='customer') T('شكراً لثقتكم في لمسة 🌸',W/2,y+36,{size:28,bold:true,color:'#a8893f',align:'center'});
+  y+=76; const o=document.createElement('canvas'); o.width=W; o.height=Math.min(H,y); o.getContext('2d').drawImage(c,0,0); return o;
+}
+function b64FromBytes(u8){ let s=''; for(let i=0;i<u8.length;i+=0x8000) s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000)); return btoa(s); }
+/* PDF بصفحة واحدة تحوي صورة JPEG للفاتورة (بدون أي مكتبة) */
+function pdfFromCanvas(c){
+  const jpg = atob(c.toDataURL('image/jpeg',0.92).split(',')[1]); const n=jpg.length;
+  const pw=595, ph=Math.round(595*c.height/c.width);
+  const enc=new TextEncoder(); const parts=[]; const offs=[]; let len=0;
+  const add=b=>{ const u=typeof b==='string'?enc.encode(b):b; parts.push(u); len+=u.length; };
+  add('%PDF-1.4\n');
+  const obj=(id,body)=>{ offs[id]=len; add(id+' 0 obj\n'+body+'\nendobj\n'); };
+  obj(1,'<</Type/Catalog/Pages 2 0 R>>'); obj(2,'<</Type/Pages/Kids[3 0 R]/Count 1>>');
+  obj(3,`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${pw} ${ph}]/Resources<</XObject<</Im 4 0 R>>>>/Contents 5 0 R>>`);
+  offs[4]=len; add(`4 0 obj\n<</Type/XObject/Subtype/Image/Width ${c.width}/Height ${c.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${n}>>\nstream\n`);
+  const u8=new Uint8Array(n); for(let i=0;i<n;i++) u8[i]=jpg.charCodeAt(i); add(u8); add('\nendstream\nendobj\n');
+  const cs=`q ${pw} 0 0 ${ph} 0 0 cm /Im Do Q`; obj(5,`<</Length ${cs.length}>>\nstream\n${cs}\nendstream`);
+  const xr=len; let t='xref\n0 6\n0000000000 65535 f \n'; for(let i=1;i<=5;i++) t+=String(offs[i]).padStart(10,'0')+' 00000 n \n';
+  add(t+`trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${xr}\n%%EOF`);
+  const out=new Uint8Array(len); let o=0; parts.forEach(p=>{ out.set(p,o); o+=p.length; }); return out;
+}
+function downloadBlob(blob,name){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },3000); }
+/* مشاركة ملف: داخل التطبيق عبر Share/Filesystem الأصليين، وفي المتصفح عبر Web Share أو التنزيل */
+async function shareFile(base64, name, mime, title){
+  if(isNativeNow()){
+    const CAP = window.Capacitor;
+    const FS = CAP.registerPlugin('Filesystem'), SH = CAP.registerPlugin('Share');
+    const r = await FS.writeFile({ path:name, data:base64, directory:'CACHE' });
+    await SH.share({ title, url:r.uri, dialogTitle:title });
+    return;
+  }
+  const bytes = Uint8Array.from(atob(base64),ch=>ch.charCodeAt(0)); const blob = new Blob([bytes],{type:mime});
+  const file = new File([blob],name,{type:mime});
+  if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file],title}); return; }
+  downloadBlob(blob,name); toast('تم تنزيل الملف');
+}
+const fileBase = inv => 'LAMSA-' + inv.id;
+async function shareImage(inv){
+  const c = await invoiceCanvas(inv);
+  await shareFile(c.toDataURL('image/png').split(',')[1], fileBase(inv)+'.png', 'image/png', TYPE_LABEL[inv.type]+' '+inv.id);
+}
+async function sharePdf(inv){
+  const c = await invoiceCanvas(inv);
+  await shareFile(b64FromBytes(pdfFromCanvas(c)), fileBase(inv)+'.pdf', 'application/pdf', TYPE_LABEL[inv.type]+' '+inv.id);
+}
+
 function openInvoice(inv){
   openSheet(`${invoiceHtml(inv)}
     <div class="actions" style="margin-top:12px">
-      <button class="btn btn--dark" id="invPrint">🖨 طباعة</button>
-      <button class="btn btn--gold" id="invShare">📤 مشاركة</button>
+      <button class="btn btn--dark" id="invPrint">🖨 طباعة / PDF</button>
+      <button class="btn btn--gold" id="invShare">📤 مشاركة (صورة)</button>
       <button class="btn btn--danger" id="invDel">🗑 حذف</button>
     </div>
     <p class="meta" style="margin-top:8px">${inv.stockApplied ? (inv.type==='supply'?'✔ أُضيفت الكميات إلى المخزون':'✔ خُصمت الكميات من المخزون') : ''}</p>`);
-  $('#invPrint').onclick = ()=>{
-    const pa = $('#printArea'); pa.innerHTML = invoiceHtml(inv); pa.classList.remove('hidden');
-    document.body.classList.add('printing');
-    const done = ()=>{ document.body.classList.remove('printing'); pa.classList.add('hidden'); pa.innerHTML=''; window.removeEventListener('afterprint', done); };
-    window.addEventListener('afterprint', done);
-    try{ window.print(); }catch(e){ done(); toast('الطباعة غير متاحة هنا، استعملي المشاركة','warn'); }
-  };
-  $('#invShare').onclick = async ()=>{
-    const text = invoiceText(inv);
-    try{
-      if(navigator.share){ await navigator.share({ title: TYPE_LABEL[inv.type] + ' ' + inv.id, text }); return; }
-      await navigator.clipboard.writeText(text); toast('تم نسخ الفاتورة كنص');
-    }catch(e){ if(e && e.name==='AbortError') return; try{ await navigator.clipboard.writeText(text); toast('تم نسخ الفاتورة كنص'); }catch(_){ toast('تعذرت المشاركة','err'); } }
-  };
+  const busy = async (btn, label, fn)=>{ const t=btn.textContent; btn.disabled=true; btn.textContent='جارٍ التحضير…';
+    try{ await fn(); }catch(e){ if(!(e && (e.name==='AbortError' || /cancel/i.test(String(e.message||e))))) { console.error(e); toast('تعذر: '+(e.message||'خطأ'),'err'); } }
+    btn.disabled=false; btn.textContent=t; };
+  $('#invPrint').onclick = e=>busy(e.currentTarget,'pdf',async()=>{
+    if(!isNativeNow()){ const pa=$('#printArea'); pa.innerHTML=invoiceHtml(inv); pa.classList.remove('hidden'); document.body.classList.add('printing');
+      const done=()=>{ document.body.classList.remove('printing'); pa.classList.add('hidden'); pa.innerHTML=''; window.removeEventListener('afterprint',done); };
+      window.addEventListener('afterprint',done); try{ window.print(); return; }catch(_){ done(); } }
+    await sharePdf(inv);
+    toast('اختاري «طباعة» أو افتحي الملف في قارئ PDF ثم اطبعي');
+  });
+  $('#invShare').onclick = e=>busy(e.currentTarget,'img',()=>shareImage(inv));
   $('#invDel').onclick = async ()=>{
     const msg = 'حذف الفاتورة ' + inv.id + '؟' + (inv.stockApplied ? '\n' + (inv.type==='supply' ? 'ستُخصم الكميات التي أضافتها من المخزون.' : 'ستُرجَع الكميات إلى المخزون.') : '') + '\nلا يمكن التراجع.';
     if(!confirm(msg)) return;
