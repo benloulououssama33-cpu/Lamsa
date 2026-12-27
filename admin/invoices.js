@@ -155,7 +155,9 @@ function downloadBlob(blob,name){ const a=document.createElement('a'); a.href=UR
 async function shareFile(base64, name, mime, title){
   if(isNativeNow()){
     const CAP = window.Capacitor;
-    const FS = CAP.registerPlugin('Filesystem'), SH = CAP.registerPlugin('Share');
+    const plug = n => (CAP.Plugins && CAP.Plugins[n]) || (typeof CAP.registerPlugin==='function' ? CAP.registerPlugin(n) : null);
+    const FS = plug('Filesystem'), SH = plug('Share');
+    if(!FS || !SH) throw new Error('إضافة المشاركة غير موجودة في هذه النسخة، ثبّتي آخر نسخة من التطبيق');
     const r = await FS.writeFile({ path:name, data:base64, directory:'CACHE' });
     await SH.share({ title, url:r.uri, dialogTitle:title });
     return;
